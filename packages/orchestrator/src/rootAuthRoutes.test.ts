@@ -90,6 +90,7 @@ type IssueArgs = {
   scopeMask: bigint;
   window?: { start: number; end: number };
   rate?: { maxProposals: number; ratePeriod: number };
+  maxTotalValue?: bigint;
 };
 
 /** A live session as SessionRegistry would report it, and the writes it takes. */
@@ -104,6 +105,8 @@ function sessionClient(state: {
     allowedTargets?: `0x${string}`[];
     window?: { start: number; end: number };
     rate?: { maxProposals: number; ratePeriod: number };
+    maxTotalValue?: string;
+    spentValue?: string;
   };
 }) {
   const base = createLacrewClient({ useMock: true }) as unknown as Record<string, unknown>;
@@ -148,6 +151,9 @@ function sessionClient(state: {
           ...(state.live.allowedTargets ? { allowedTargets: state.live.allowedTargets } : {}),
           ...(state.live.window ? { window: state.live.window } : {}),
           ...(state.live.rate ? { rate: state.live.rate } : {}),
+          ...(state.live.maxTotalValue
+            ? { maxTotalValue: state.live.maxTotalValue, spentValue: state.live.spentValue }
+            : {}),
           revoked: false,
         },
       ];
@@ -339,6 +345,46 @@ describe("POST /sessions/rotate", () => {
     assert.deepEqual(issued.allowedTargets, [TARGET_A, TARGET_B]);
     assert.deepEqual(issued.window, { start: 3600, end: 7200 });
     assert.deepEqual(issued.rate, { maxProposals: 3, ratePeriod: 60 });
+  });
+
+  it("hands the new key only what is left of the retired key's lifetime ceiling", async () => {
+    const cred = credential();
+    const rootAuth = passkeyAuth(cred);
+    const { app, state } = buildApp({
+      rootAuth,
+      live: { maxTotalValue: "100000000", spentValue: "70000000" },
+    });
+    const challenge = rootAuth.issueChallenge("session:rotate", "7");
+    const res = await post(app, "/sessions/rotate", {
+      sessionId: "7",
+      challenge: challenge.challenge,
+      rootProof: assertFor(cred, challenge.challenge),
+    });
+    assert.equal(res.status, 200);
+    const issued = state.issued[0]!;
+    // A rotation that restored the full ceiling would refill the key it was retiring.
+    assert.equal(issued.maxTotalValue, 30_000_000n);
+    assert.equal(issued.maxValue, 50_000_000n);
+  });
+
+  it("gives a spent-out key's replacement no value at all, not an unlimited ceiling", async () => {
+    const cred = credential();
+    const rootAuth = passkeyAuth(cred);
+    const { app, state } = buildApp({
+      rootAuth,
+      live: { maxTotalValue: "100000000", spentValue: "100000000" },
+    });
+    const challenge = rootAuth.issueChallenge("session:rotate", "7");
+    const res = await post(app, "/sessions/rotate", {
+      sessionId: "7",
+      challenge: challenge.challenge,
+      rootProof: assertFor(cred, challenge.challenge),
+    });
+    assert.equal(res.status, 200);
+    const issued = state.issued[0]!;
+    // 0 is "no ceiling" onchain, so the exhausted budget is carried as maxValue 0.
+    assert.equal(issued.maxTotalValue, undefined);
+    assert.equal(issued.maxValue, 0n);
   });
 
   it("cannot widen a narrow key even when the deployment default is wider", async () => {
