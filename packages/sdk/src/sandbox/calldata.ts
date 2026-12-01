@@ -161,6 +161,8 @@ const SESSION_REGISTRY: HandlerTable = {
   sessions: (ctx, [id]) => sessionRegistry.sessions(ctx, big(id)),
   agentGenerationOf: (ctx, [id]) => sessionRegistry.agentGenerationOf(ctx, big(id)),
   rateLimits: (ctx, [id]) => sessionRegistry.rateLimits(ctx, big(id)),
+  valueBudgets: (ctx, [id]) => sessionRegistry.valueBudgets(ctx, big(id)),
+  remainingValue: (ctx, [agent, key]) => sessionRegistry.remainingValue(ctx, agent, key),
   sessionsOf: (ctx, [agent]) => sessionRegistry.sessionsOf(ctx, agent),
   allowedTargetsOf: (ctx, [id]) => sessionRegistry.allowedTargetsOf(ctx, big(id)),
   isValid: (ctx, [id]) => sessionRegistry.isValid(ctx, big(id)),
@@ -192,8 +194,27 @@ const SESSION_REGISTRY: HandlerTable = {
       big(mp),
       big(rp),
     ),
+  issueScopedTimedBudget: (
+    ctx,
+    [agent, key, expiresAt, mask, maxValue, targets, ws, we, mp, rp, maxTotal],
+  ) =>
+    sessionRegistry.issueScopedTimedBudget(
+      ctx,
+      agent,
+      key,
+      big(expiresAt),
+      big(mask),
+      big(maxValue),
+      [...targets],
+      big(ws),
+      big(we),
+      big(mp),
+      big(rp),
+      big(maxTotal),
+    ),
   revoke: (ctx, [id]) => sessionRegistry.revoke(ctx, big(id)),
-  recordProposal: (ctx, [agent, key]) => sessionRegistry.recordProposal(ctx, agent, key),
+  recordProposal: (ctx, [agent, key, value]) =>
+    sessionRegistry.recordProposal(ctx, agent, key, big(value)),
 };
 
 const EPOCH_STREAMER: HandlerTable = {

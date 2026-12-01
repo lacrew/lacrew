@@ -1393,6 +1393,12 @@ export class OnchainLacrewClient implements ProtocolClient {
           args: [id],
         })) as readonly [number, number, bigint, number];
         const maxProposals = rl[0];
+        const budget = (await this.publicClient.readContract({
+          address: addr,
+          abi: sessionRegistryAbi,
+          functionName: "valueBudgets",
+          args: [id],
+        })) as readonly [bigint, bigint];
         // `allowedTarget` in the struct is only the first pinned target, so a
         // multi-target key read through it alone looks narrower than it is —
         // and a rotation built from that reading would make it so.
@@ -1415,6 +1421,10 @@ export class OnchainLacrewClient implements ProtocolClient {
           window: windowEnd === 0 ? undefined : { start: windowStart, end: windowEnd },
           // A zero cap means no rate limit; otherwise report maxProposals / ratePeriod.
           rate: maxProposals === 0 ? undefined : { maxProposals, ratePeriod: rl[1] },
+          // A zero ceiling means none; otherwise report it and what the key used.
+          ...(budget[0] === 0n
+            ? {}
+            : { maxTotalValue: budget[0].toString(), spentValue: budget[1].toString() }),
           revoked: revoked || expiresAtSec <= nowSec,
         });
       }
@@ -1455,6 +1465,12 @@ export class OnchainLacrewClient implements ProtocolClient {
       functionName: "rateLimits",
       args: [id],
     })) as readonly unknown[];
+    const budget = (await this.publicClient.readContract({
+      address: registry,
+      abi: sessionRegistryAbi,
+      functionName: "valueBudgets",
+      args: [id],
+    })) as readonly [bigint, bigint];
     const windowStart = Number(session[8]);
     const windowEnd = Number(session[9]);
     const maxProposals = Number(rl[0]);
@@ -1465,6 +1481,9 @@ export class OnchainLacrewClient implements ProtocolClient {
       allowedTarget,
       window: windowEnd === 0 ? undefined : { start: windowStart, end: windowEnd },
       rate: maxProposals === 0 ? undefined : { maxProposals, ratePeriod },
+      ...(budget[0] === 0n
+        ? {}
+        : { valueBudget: { maxTotalValue: budget[0], spentValue: budget[1] } }),
     };
   }
 
@@ -1934,6 +1953,11 @@ export class OnchainLacrewClient implements ProtocolClient {
      * enforced by EscalationRouter. Omit for an unlimited key.
      */
     rate?: { maxProposals: number; ratePeriod: number };
+    /**
+     * Most value the key may propose over its whole life, escalated or not,
+     * enforced by EscalationRouter. Omit or 0 for no ceiling.
+     */
+    maxTotalValue?: bigint;
   }): Promise<{ sessionId: string; txHash: `0x${string}` }> {
     const addr = this.requireSessionRegistry();
     const wallet = this.requireIssuerWallet();
@@ -1945,10 +1969,11 @@ export class OnchainLacrewClient implements ProtocolClient {
         : allowedTarget === zeroAddress
           ? []
           : [allowedTarget];
-    // A key with a window or rate limit needs issueScopedTimed. More than one
-    // pinned target has no `issue` form — `issueScoped` is the only way to pin
-    // them all, and dropping to the first would be a silent narrowing. A plain
-    // key keeps the simpler `issue` path.
+    // A key with a value ceiling needs issueScopedTimedBudget, and one with a
+    // window or rate limit issueScopedTimed. More than one pinned target has no
+    // `issue` form — `issueScoped` is the only way to pin them all, and dropping
+    // to the first would be a silent narrowing. A plain key keeps the simpler
+    // `issue` path.
     const base = [
       input.agent,
       input.key,
@@ -1956,20 +1981,27 @@ export class OnchainLacrewClient implements ProtocolClient {
       input.scopeMask,
       maxValue,
     ] as const;
-    const simulated =
-      input.window || input.rate
+    const timed = [
+      targets,
+      input.window?.start ?? 0,
+      input.window?.end ?? 0,
+      input.rate?.maxProposals ?? 0,
+      input.rate?.ratePeriod ?? 0,
+    ] as const;
+    const simulated = input.maxTotalValue
+      ? await this.publicClient.simulateContract({
+          address: addr,
+          abi: sessionRegistryAbi,
+          functionName: "issueScopedTimedBudget",
+          args: [...base, ...timed, input.maxTotalValue],
+          account: wallet.account!,
+        })
+      : input.window || input.rate
         ? await this.publicClient.simulateContract({
             address: addr,
             abi: sessionRegistryAbi,
             functionName: "issueScopedTimed",
-            args: [
-              ...base,
-              targets,
-              input.window?.start ?? 0,
-              input.window?.end ?? 0,
-              input.rate?.maxProposals ?? 0,
-              input.rate?.ratePeriod ?? 0,
-            ],
+            args: [...base, ...timed],
             account: wallet.account!,
           })
         : targets.length > 1

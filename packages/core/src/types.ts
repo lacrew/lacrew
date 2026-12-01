@@ -481,6 +481,13 @@ export interface SessionKey {
    * `ratePeriod` seconds. Omitted when the key has no rate limit.
    */
   rate?: { maxProposals: number; ratePeriod: number };
+  /**
+   * Cumulative value ceiling over the key's life (wei, decimal string), enforced by
+   * EscalationRouter on every propose. Omitted when the key has none.
+   */
+  maxTotalValue?: string;
+  /** Value the key has proposed against `maxTotalValue` so far (wei, decimal string). */
+  spentValue?: string;
   /** true when revoked onchain or locally. */
   revoked?: boolean;
   /** Account-level delegation riding this session, when a provider issued one. */

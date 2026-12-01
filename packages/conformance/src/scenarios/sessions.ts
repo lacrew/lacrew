@@ -148,6 +148,28 @@ export const sessionScenarios: Scenario[] = [
     b.proposeReverts("RateLimitExceeded", "key", "worker", "target", 1n, "SessionRegistry");
   }),
 
+  scenario("a session's lifetime value ceiling stops a split spend", (b) => {
+    b.crew();
+    b.session({ maxValue: 75n * USDC, maxTotalValue: 100n * USDC });
+    b.allow("key", "worker", "target", 40n * USDC);
+    // Escalated proposes count too: the ceiling is on what the key puts forward.
+    b.escalate("key", "worker", "target", 55n * USDC);
+    b.proposeReverts(
+      "SessionTotalValueExceeded",
+      "key",
+      "worker",
+      "target",
+      5n * USDC + 1n,
+      "SessionRegistry",
+    );
+    // A propose that reverts is not charged: exactly the rest still fits.
+    b.allow("key", "worker", "target", 5n * USDC);
+    b.proposeReverts("SessionTotalValueExceeded", "key", "worker", "target", 1n, "SessionRegistry");
+    // Zero value is free, and the agent itself is not bound by its key's ceiling.
+    b.allow("key", "worker", "target", 0n);
+    b.allow("worker", "worker", "target", 1n);
+  }),
+
   scenario("who may issue a session, and what an issue must look like", (b) => {
     b.crew();
     b.reverts("NotAuthorized", "stranger", "@sessions", "issue", [
@@ -200,7 +222,7 @@ export const sessionScenarios: Scenario[] = [
     b.reverts("ZeroAddress", "root", "@sessions", "setEscalationRouter", ["zero"]);
     b.call("root", "@sessions", "setEscalationRouter", ["@router"]);
     // Only the router counts proposals into a key's window.
-    b.reverts("NotAuthorized", "stranger", "@sessions", "recordProposal", ["worker", "key"]);
+    b.reverts("NotAuthorized", "stranger", "@sessions", "recordProposal", ["worker", "key", 0n]);
     b.expect({
       keys: [
         { agent: "worker", key: "key", valid: true },

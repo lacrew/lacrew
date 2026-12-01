@@ -200,7 +200,7 @@ export function propose(
   // the key has one).
   if (state.sessionRegistry !== ZERO_ADDRESS) {
     requireSessionRegistry(ctx);
-    sessionRegistry.recordProposal(asSender(ctx, self), agent, ctx.sender);
+    sessionRegistry.recordProposal(asSender(ctx, self), agent, ctx.sender, value);
   }
 
   const verdict = policies.check(ctx, policyFor(ctx, agent), agent, target, value, data);
