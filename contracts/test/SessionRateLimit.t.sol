@@ -125,7 +125,7 @@ contract SessionRateLimitTest is Test {
         _issueRateLimited(2, 1 hours);
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(SessionRegistry.NotAuthorized.selector, stranger));
-        sessions.recordProposal(worker, sessionKey);
+        sessions.recordProposal(worker, sessionKey, 0);
     }
 
     function test_invalidRateLimitRejectedAtIssue() public {

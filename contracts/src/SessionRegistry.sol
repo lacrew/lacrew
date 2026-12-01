@@ -89,6 +89,20 @@ contract SessionRegistry {
     /// @dev sessionId => rate limit config + counter.
     mapping(uint256 => RateLimit) public rateLimits;
 
+    /// @notice Per-session cumulative value ceiling and what the key has proposed so far.
+    /// @dev `maxTotalValue == 0` means no ceiling (`maxValue` already bounds each call).
+    ///      `totalValue` counts every propose that proceeds, escalated or not, exactly as
+    ///      the rate limit counts proposals: it bounds what the key may put forward over
+    ///      its whole life, so a leaked key cannot split a large spend into many calls
+    ///      under `maxValue`.
+    struct ValueBudget {
+        uint256 maxTotalValue;
+        uint256 totalValue;
+    }
+
+    /// @dev sessionId => cumulative value ceiling + running total.
+    mapping(uint256 => ValueBudget) public valueBudgets;
+
     /// @notice The only contract allowed to record proposals (the EscalationRouter).
     /// @dev Zero = rate-limiting not wired; recordProposal is then a no-op, the
     ///      same opt-in shape as the router's `setSessionRegistry`.
@@ -109,6 +123,8 @@ contract SessionRegistry {
         address allowedTarget
     );
     event SessionRevoked(uint256 indexed sessionId, address indexed by);
+    /// @notice Emitted alongside SessionIssued when the session has a cumulative value ceiling.
+    event SessionValueBudgetSet(uint256 indexed sessionId, uint256 maxTotalValue);
     /// @notice Emitted alongside SessionIssued when more than one target is pinned.
     event SessionTargetsPinned(uint256 indexed sessionId, address[] targets);
 
@@ -128,6 +144,7 @@ contract SessionRegistry {
     error InvalidWindow(uint32 windowStart, uint32 windowEnd);
     error InvalidRateLimit(uint32 maxProposals, uint32 ratePeriod);
     error RateLimitExceeded(address agent, address key, uint32 maxProposals);
+    error SessionTotalValueExceeded(address agent, address key, uint256 totalValue, uint256 maxTotalValue);
 
     modifier onlyRootOrIssuer() {
         if (msg.sender != humanRoot && msg.sender != issuer) revert NotAuthorized(msg.sender);
@@ -224,7 +241,7 @@ contract SessionRegistry {
             targets = new address[](1);
             targets[0] = allowedTarget;
         }
-        return _issue(agent, key, expiresAt, scopeMask, maxValue, targets, 0, 0, 0, 0);
+        return _issue(agent, key, expiresAt, scopeMask, maxValue, targets, 0, 0, 0, 0, 0);
     }
 
     /// @notice Issue a session pinned to several targets (empty = any policy-allowed target).
@@ -238,7 +255,7 @@ contract SessionRegistry {
         uint256 maxValue,
         address[] calldata allowedTargets
     ) external onlyRootOrIssuer returns (uint256 sessionId) {
-        return _issue(agent, key, expiresAt, scopeMask, maxValue, allowedTargets, 0, 0, 0, 0);
+        return _issue(agent, key, expiresAt, scopeMask, maxValue, allowedTargets, 0, 0, 0, 0, 0);
     }
 
     /// @notice Issue a session with the full onchain scope ceiling: an optional
@@ -262,7 +279,37 @@ contract SessionRegistry {
         uint32 ratePeriod
     ) external onlyRootOrIssuer returns (uint256 sessionId) {
         return _issue(
-            agent, key, expiresAt, scopeMask, maxValue, allowedTargets, windowStart, windowEnd, maxProposals, ratePeriod
+            agent, key, expiresAt, scopeMask, maxValue, allowedTargets, windowStart, windowEnd, maxProposals, ratePeriod, 0
+        );
+    }
+
+    /// @notice `issueScopedTimed` plus a cumulative value ceiling over the session's life.
+    /// @param maxTotalValue Most value the key may propose in total (`0` = no ceiling).
+    function issueScopedTimedBudget(
+        address agent,
+        address key,
+        uint64 expiresAt,
+        uint256 scopeMask,
+        uint256 maxValue,
+        address[] calldata allowedTargets,
+        uint32 windowStart,
+        uint32 windowEnd,
+        uint32 maxProposals,
+        uint32 ratePeriod,
+        uint256 maxTotalValue
+    ) external onlyRootOrIssuer returns (uint256 sessionId) {
+        return _issue(
+            agent,
+            key,
+            expiresAt,
+            scopeMask,
+            maxValue,
+            allowedTargets,
+            windowStart,
+            windowEnd,
+            maxProposals,
+            ratePeriod,
+            maxTotalValue
         );
     }
 
@@ -276,7 +323,8 @@ contract SessionRegistry {
         uint32 windowStart,
         uint32 windowEnd,
         uint32 maxProposals,
-        uint32 ratePeriod
+        uint32 ratePeriod,
+        uint256 maxTotalValue
     ) private returns (uint256 sessionId) {
         if (agent == address(0) || key == address(0)) revert ZeroAddress();
         if (expiresAt <= block.timestamp) revert InvalidExpiry(expiresAt);
@@ -341,7 +389,12 @@ contract SessionRegistry {
             rateLimits[sessionId] = RateLimit(maxProposals, ratePeriod, 0, 0);
         }
 
+        if (maxTotalValue != 0) {
+            valueBudgets[sessionId].maxTotalValue = maxTotalValue;
+        }
+
         emit SessionIssued(sessionId, agent, key, expiresAt, scopeMask, maxValue, first);
+        if (maxTotalValue != 0) emit SessionValueBudgetSet(sessionId, maxTotalValue);
         if (_sessionTargets[sessionId].length > 1) {
             emit SessionTargetsPinned(sessionId, _sessionTargets[sessionId]);
         }
@@ -422,16 +475,26 @@ contract SessionRegistry {
         return tod >= s.windowStart && tod < s.windowEnd;
     }
 
-    /// @notice Count a proposal against an active key's rate limit, reverting when
-    ///         the limit is exceeded. Called by the EscalationRouter on `propose`.
-    /// @dev No-op when rate-limiting is unwired, the key has no session, or the
-    ///      session has no rate limit. The counter increments before the check,
-    ///      so a reverting propose rolls the increment back and does not count.
-    function recordProposal(address agent, address key) external {
+    /// @notice Count a proposal of `value` against an active key's rate limit and
+    ///         cumulative value ceiling, reverting when either is exceeded. Called by
+    ///         the EscalationRouter on `propose`.
+    /// @dev No-op when unwired or the key has no session; each limit is skipped when the
+    ///      session has none. Counters move before their checks, so a reverting propose
+    ///      rolls them back and does not count.
+    function recordProposal(address agent, address key, uint256 value) external {
         if (escalationRouter == address(0)) return;
         if (msg.sender != escalationRouter) revert NotAuthorized(msg.sender);
         uint256 id = activeKeySession[agent][key];
         if (id == 0) return;
+        ValueBudget storage b = valueBudgets[id];
+        if (b.maxTotalValue != 0 && value != 0) {
+            // `total + value > max` without the addition, so a huge value reverts with
+            // the budget error rather than an overflow panic.
+            if (b.totalValue > b.maxTotalValue || value > b.maxTotalValue - b.totalValue) {
+                revert SessionTotalValueExceeded(agent, key, b.totalValue, b.maxTotalValue);
+            }
+            b.totalValue += value;
+        }
         RateLimit storage r = rateLimits[id];
         if (r.maxProposals == 0) return;
         if (r.windowStart == 0 || block.timestamp >= r.windowStart + r.ratePeriod) {
@@ -442,6 +505,16 @@ contract SessionRegistry {
             r.count += 1;
             if (r.count > r.maxProposals) revert RateLimitExceeded(agent, key, r.maxProposals);
         }
+    }
+
+    /// @notice Value an active key may still propose: `type(uint256).max` when its
+    ///         session has no ceiling, 0 for a missing or invalid key.
+    function remainingValue(address agent, address key) external view returns (uint256) {
+        uint256 id = activeKeySession[agent][key];
+        if (id == 0 || !isValid(id)) return 0;
+        ValueBudget storage b = valueBudgets[id];
+        if (b.maxTotalValue == 0) return type(uint256).max;
+        return b.maxTotalValue - b.totalValue;
     }
 
     /// @notice Targets pinned to a session (empty = any policy-allowed target).

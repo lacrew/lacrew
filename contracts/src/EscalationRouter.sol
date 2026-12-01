@@ -286,11 +286,11 @@ contract EscalationRouter is ReentrancyGuard, ISettlementContext {
         if (!agentNode.active) revert InactiveAgent(agent);
         _requireUnprotectedTarget(target, value, data.length);
         uint256 scopeMask = _requireValidSession(agent, target, value);
-        // Count this propose against the key's rate limit (no-op unless wired and
-        // the key has one). Reverts here roll back the count, so only a propose
-        // that actually proceeds is charged.
+        // Count this propose against the key's rate limit and cumulative value
+        // ceiling (no-op unless wired and the key has them). Reverts here roll back
+        // the counts, so only a propose that actually proceeds is charged.
         if (address(sessionRegistry) != address(0)) {
-            sessionRegistry.recordProposal(agent, msg.sender);
+            sessionRegistry.recordProposal(agent, msg.sender, value);
         }
 
         verdict = _policyFor(agent).check(agent, target, value, data);
