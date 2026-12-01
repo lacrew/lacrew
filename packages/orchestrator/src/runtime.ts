@@ -163,6 +163,19 @@ function sameScopes(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
+ * What a key may still propose under its lifetime value ceiling; undefined when it
+ * has none (or was not read).
+ */
+export function remainingSessionValue(
+  session: Pick<SessionKey, "maxTotalValue" | "spentValue"> | undefined,
+): bigint | undefined {
+  if (!session?.maxTotalValue) return undefined;
+  const max = BigInt(session.maxTotalValue);
+  const spent = BigInt(session.spentValue ?? "0");
+  return spent >= max ? 0n : max - spent;
+}
+
+/**
  * Gas sponsored to a session key so it can submit `propose` itself.
  *
  * Topped up only when the key is actually short (see `fundSessionKey`). It was
@@ -1068,6 +1081,8 @@ export class CrewRuntime {
       window?: { start: number; end: number };
       /** Propose rate limit; the chain refuses more than `maxProposals` per `ratePeriod`. */
       rate?: { maxProposals: number; ratePeriod: number };
+      /** Cumulative value ceiling over the key's life; the chain refuses a propose past it. */
+      maxTotalValue?: bigint;
     },
   ): Promise<SessionKey> {
     const forAgent = agent ?? this.workerAgent;
@@ -1091,6 +1106,7 @@ export class CrewRuntime {
       limits?.allowedTarget,
       limits?.window,
       limits?.rate,
+      limits?.maxTotalValue,
     );
     const held = this.sessions.get(key);
     // A cached session is only reusable when its scopes match what was asked
@@ -1134,6 +1150,7 @@ export class CrewRuntime {
           : {}),
         window: limits?.window,
         rate: limits?.rate,
+        ...(limits?.maxTotalValue ? { maxTotalValue: limits.maxTotalValue } : {}),
       });
       const { sessionId, txHash } = issued;
       // Root sponsors gas so the session key can submit propose (Phase 0; AA/paymaster later).
@@ -1157,6 +1174,9 @@ export class CrewRuntime {
           : {}),
         window: limits?.window,
         rate: limits?.rate,
+        ...(limits?.maxTotalValue
+          ? { maxTotalValue: limits.maxTotalValue.toString(), spentValue: "0" }
+          : {}),
         revoked: false,
         ...(delegation ? { delegation } : {}),
       };
@@ -1260,6 +1280,7 @@ export class CrewRuntime {
     allowedTarget?: `0x${string}`,
     window?: { start: number; end: number },
     rate?: { maxProposals: number; ratePeriod: number },
+    maxTotalValue?: bigint,
   ): string {
     // The target is part of the key for the same reason maxValue is: a cached key
     // pinned to a different target would either be rejected onchain or, worse,
@@ -1276,7 +1297,10 @@ export class CrewRuntime {
     // neither — that would reuse a tighter key as if it were looser.
     const w = window ? `${window.start}-${window.end}` : "any";
     const r = rate ? `${rate.maxProposals}/${rate.ratePeriod}` : "none";
-    return `${agent.toLowerCase()}:${ceiling.toString()}:${target}:${w}:${r}`;
+    // A key with a value ceiling is never handed to a boot that asked for none,
+    // nor a fresh ceiling satisfied by a key that already spent part of its own.
+    const t = maxTotalValue ? maxTotalValue.toString() : "none";
+    return `${agent.toLowerCase()}:${ceiling.toString()}:${target}:${w}:${r}:${t}`;
   }
 
   /**
@@ -1522,8 +1546,17 @@ export class CrewRuntime {
       (await this.listSessions()).find((s) => s.keyId === sessionId) ??
       this.findSessionEntry(sessionId)?.[1].session;
     const revoked = await this.revokeSessionById(sessionId, authorizedBy);
+    // A rotation must not refill a key's lifetime ceiling: the replacement gets only
+    // what the prior key had left. A spent-out key has no ceiling to express "none
+    // left" (0 means unlimited), so its replacement gets maxValue 0 instead.
+    const remaining = remainingSessionValue(prior);
     const session = await this.boot(prior?.agent, {
-      ...(prior?.maxValue ? { maxValue: BigInt(prior.maxValue) } : {}),
+      ...(remaining === 0n
+        ? { maxValue: 0n }
+        : prior?.maxValue
+          ? { maxValue: BigInt(prior.maxValue) }
+          : {}),
+      ...(remaining !== undefined && remaining > 0n ? { maxTotalValue: remaining } : {}),
       ...(prior?.allowedTarget ? { allowedTarget: prior.allowedTarget } : {}),
       ...(prior?.allowedTargets && prior.allowedTargets.length > 0
         ? { allowedTargets: prior.allowedTargets }

@@ -340,7 +340,7 @@ describe("kernel SessionRegistry", () => {
       );
       return sim;
     }
-    const record = (ctx: Ctx) => sessionRegistry.recordProposal(ctx, WORKER, KEY);
+    const record = (ctx: Ctx) => sessionRegistry.recordProposal(ctx, WORKER, KEY, 0n);
 
     it("is a no-op until a router is wired, then accepts the router only", () => {
       const sim = rated();
@@ -382,13 +382,54 @@ describe("kernel SessionRegistry", () => {
       );
     });
 
+    it("charges value against a session's lifetime ceiling", () => {
+      const sim = registry();
+      sim.send(ROOT, (ctx) => sessionRegistry.setEscalationRouter(ctx, ROUTER));
+      sim.send(ROOT, (ctx) =>
+        sessionRegistry.issueScopedTimedBudget(
+          ctx,
+          WORKER,
+          KEY,
+          ctx.now + ONE_DAY,
+          SCOPE_ALL,
+          MAX_UINT256,
+          [],
+          0n,
+          0n,
+          0n,
+          0n,
+          100n,
+        ),
+      );
+      const spend = (value: bigint) => (ctx: Ctx) =>
+        sessionRegistry.recordProposal(ctx, WORKER, KEY, value);
+      sim.send(ROUTER, spend(60n));
+      const err = sim.reverts("SessionTotalValueExceeded", ROUTER, spend(41n));
+      assert.deepEqual(err.args, { agent: WORKER, key: KEY, totalValue: 60n, maxTotalValue: 100n });
+      sim.send(ROUTER, spend(40n));
+      assert.deepEqual(
+        sim.read((ctx) => sessionRegistry.valueBudgets(ctx, 1n)),
+        { maxTotalValue: 100n, totalValue: 100n },
+      );
+      assert.equal(
+        sim.read((ctx) => sessionRegistry.remainingValue(ctx, WORKER, KEY)),
+        0n,
+      );
+      // Zero value is free; a key without a session has no ceiling to read.
+      sim.send(ROUTER, spend(0n));
+      assert.equal(
+        sim.read((ctx) => sessionRegistry.remainingValue(ctx, WORKER, OTHER_KEY)),
+        0n,
+      );
+    });
+
     it("ignores keys with no session and sessions with no limit", () => {
       const sim = registry();
       sim.send(ROOT, (ctx) => sessionRegistry.setEscalationRouter(ctx, ROUTER));
       sim.send(ROOT, (ctx) => issue(ctx));
       for (let i = 0; i < 5; i++) {
         sim.send(ROUTER, record);
-        sim.send(ROUTER, (ctx) => sessionRegistry.recordProposal(ctx, WORKER, OTHER_KEY));
+        sim.send(ROUTER, (ctx) => sessionRegistry.recordProposal(ctx, WORKER, OTHER_KEY, 0n));
       }
       assert.deepEqual(sim.world.sessionRegistry.rateLimits, {});
     });

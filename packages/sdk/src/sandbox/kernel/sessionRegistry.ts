@@ -5,7 +5,15 @@
 
 import { emit } from "./frame.js";
 import * as orgRegistry from "./orgRegistry.js";
-import { ONE_DAY, SimRevert, ZERO_ADDRESS, addr, checkedAdd, type Address } from "./types.js";
+import {
+  MAX_UINT256,
+  ONE_DAY,
+  SimRevert,
+  ZERO_ADDRESS,
+  addr,
+  checkedAdd,
+  type Address,
+} from "./types.js";
 import type { Ctx } from "./world.js";
 
 const CONTRACT = "SessionRegistry";
@@ -39,6 +47,12 @@ export interface RateLimitState {
   count: bigint;
 }
 
+/** A session's cumulative value ceiling (`0` = none) and what its key has proposed so far. */
+export interface ValueBudgetState {
+  maxTotalValue: bigint;
+  totalValue: bigint;
+}
+
 export interface SessionRegistryState {
   humanRoot: Address;
   /**
@@ -64,6 +78,11 @@ export interface SessionRegistryState {
   /** session id => pinned targets (empty = any policy-allowed target). */
   sessionTargets: Record<string, Address[]>;
   rateLimits: Record<string, RateLimitState>;
+  /**
+   * session id => cumulative value ceiling. Optional because a world saved before it
+   * existed has none.
+   */
+  valueBudgets?: Record<string, ValueBudgetState>;
   escalationRouter: Address;
 }
 
@@ -81,6 +100,7 @@ export function blankSessionRegistry(): SessionRegistryState {
     activeKeySession: {},
     sessionTargets: {},
     rateLimits: {},
+    valueBudgets: {},
     escalationRouter: ZERO_ADDRESS,
   };
 }
@@ -188,7 +208,20 @@ export function issue(
 ): bigint {
   onlyRootOrIssuer(ctx);
   const targets = addr(allowedTarget) !== ZERO_ADDRESS ? [allowedTarget] : [];
-  return issueInternal(ctx, agent, key, expiresAt, scopeMask, maxValue, targets, 0n, 0n, 0n, 0n);
+  return issueInternal(
+    ctx,
+    agent,
+    key,
+    expiresAt,
+    scopeMask,
+    maxValue,
+    targets,
+    0n,
+    0n,
+    0n,
+    0n,
+    0n,
+  );
 }
 
 export function issueScoped(
@@ -209,6 +242,7 @@ export function issueScoped(
     scopeMask,
     maxValue,
     allowedTargets,
+    0n,
     0n,
     0n,
     0n,
@@ -242,6 +276,39 @@ export function issueScopedTimed(
     windowEnd,
     maxProposals,
     ratePeriod,
+    0n,
+  );
+}
+
+/** `issueScopedTimed` plus a cumulative value ceiling over the session's life (`0` = none). */
+export function issueScopedTimedBudget(
+  ctx: Ctx,
+  agent: Address,
+  key: Address,
+  expiresAt: bigint,
+  scopeMask: bigint,
+  maxValue: bigint,
+  allowedTargets: Address[],
+  windowStart: bigint,
+  windowEnd: bigint,
+  maxProposals: bigint,
+  ratePeriod: bigint,
+  maxTotalValue: bigint,
+): bigint {
+  onlyRootOrIssuer(ctx);
+  return issueInternal(
+    ctx,
+    agent,
+    key,
+    expiresAt,
+    scopeMask,
+    maxValue,
+    allowedTargets,
+    windowStart,
+    windowEnd,
+    maxProposals,
+    ratePeriod,
+    maxTotalValue,
   );
 }
 
@@ -257,6 +324,7 @@ function issueInternal(
   windowEnd: bigint,
   maxProposals: bigint,
   ratePeriod: bigint,
+  maxTotalValue: bigint,
 ): bigint {
   const state = ctx.world.sessionRegistry;
   const self = ctx.world.addresses.sessionRegistry;
@@ -325,6 +393,10 @@ function issueInternal(
   (state.byAgent[agent] ??= []).push(sessionId);
   (state.activeKeySession[agent] ??= {})[key] = sessionId;
 
+  if (maxTotalValue !== 0n) {
+    (state.valueBudgets ??= {})[sessionId.toString()] = { maxTotalValue, totalValue: 0n };
+  }
+
   if (maxProposals !== 0n) {
     // windowStart 0 / count 0: the first recorded proposal opens the window.
     state.rateLimits[sessionId.toString()] = {
@@ -346,6 +418,9 @@ function issueInternal(
   });
   if (pinned.length > 1) {
     emit(ctx, self, CONTRACT, "SessionTargetsPinned", { sessionId, targets: [...pinned] });
+  }
+  if (maxTotalValue !== 0n) {
+    emit(ctx, self, CONTRACT, "SessionValueBudgetSet", { sessionId, maxTotalValue });
   }
   return sessionId;
 }
@@ -419,7 +494,7 @@ export function withinTimeWindow(ctx: Ctx, agent: Address, key: Address): boolea
   return tod >= s.windowStart && tod < s.windowEnd;
 }
 
-export function recordProposal(ctx: Ctx, agent: Address, key: Address): void {
+export function recordProposal(ctx: Ctx, agent: Address, key: Address, value: bigint): void {
   const state = ctx.world.sessionRegistry;
   if (state.escalationRouter === ZERO_ADDRESS) return;
   if (ctx.sender !== state.escalationRouter) {
@@ -427,6 +502,18 @@ export function recordProposal(ctx: Ctx, agent: Address, key: Address): void {
   }
   const id = activeId(state, agent, key);
   if (id === 0n) return;
+  const b = state.valueBudgets?.[id.toString()];
+  if (b && b.maxTotalValue !== 0n && value !== 0n) {
+    if (b.totalValue + value > b.maxTotalValue) {
+      throw new SimRevert("SessionTotalValueExceeded", {
+        agent: addr(agent),
+        key: addr(key),
+        totalValue: b.totalValue,
+        maxTotalValue: b.maxTotalValue,
+      });
+    }
+    b.totalValue += value;
+  }
   const r = state.rateLimits[id.toString()];
   if (!r || r.maxProposals === 0n) return;
   if (r.windowStart === 0n || ctx.now >= r.windowStart + r.ratePeriod) {
@@ -465,6 +552,26 @@ export function sessionsOf(ctx: Ctx, agent: Address): bigint[] {
 /** `sessions(id)`: the stored struct, or the zero struct for an unknown id. */
 export function sessions(ctx: Ctx, sessionId: bigint): SessionState {
   return { ...sessionAt(ctx.world.sessionRegistry, sessionId) };
+}
+
+/** `valueBudgets(id)`: the stored ceiling and running total, or zeros when the session has none. */
+export function valueBudgets(ctx: Ctx, sessionId: bigint): ValueBudgetState {
+  return {
+    ...(ctx.world.sessionRegistry.valueBudgets?.[sessionId.toString()] ?? {
+      maxTotalValue: 0n,
+      totalValue: 0n,
+    }),
+  };
+}
+
+/** `remainingValue(agent, key)`: max uint256 without a ceiling, 0 for a missing or invalid key. */
+export function remainingValue(ctx: Ctx, agent: Address, key: Address): bigint {
+  const state = ctx.world.sessionRegistry;
+  const id = activeId(state, agent, key);
+  if (id === 0n || !isValid(ctx, id)) return 0n;
+  const b = state.valueBudgets?.[id.toString()];
+  if (!b || b.maxTotalValue === 0n) return MAX_UINT256;
+  return b.maxTotalValue - b.totalValue;
 }
 
 /** `rateLimits(id)`: the stored limit, or zeros when the session has none. */

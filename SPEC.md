@@ -44,7 +44,7 @@ reference:
 
 | Module                  | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SpendCapPolicy`        | Per-agent cap on `value`; over-cap → ESCALATE. Mutator `setAgentCap` is admin- or governor-gated.                                                                                                                                                                                                                                                                                                                                 |
+| `SpendCapPolicy`        | Per-agent cap on `value`; over-cap → ESCALATE. Optional per-epoch budget (`setEpochSchedule(epochStart, epochSeconds, defaultBudget)`, `setAgentEpochBudget`): settled value per agent summed over aligned epochs, fed by the router as its value recorder (`setRecorder`, once); a spend that would cross the epoch budget → ESCALATE. Mutators are admin- or governor-gated.                                                    |
 | `WhitelistPolicy`       | Unlisted `target` → DENY. Mutator `setAllowed` is admin- or governor-gated.                                                                                                                                                                                                                                                                                                                                                       |
 | `RateLimitPolicy`       | Sliding-window action count per agent; over-rate → ESCALATE. The router records via `IRateRecorder.record(agent)` — into the node's own recorder when one is bound (`rateRecorderOf`), else the global one. Params are constructor immutables: a different limit is a different module.                                                                                                                                           |
 | `CumulativeValuePolicy` | Settled value per agent — and per (agent, target) when `maxValuePerTarget` is non-zero — summed over an anchored window; a spend that would cross either budget → ESCALATE. The router records via `IValueRecorder.recordValue(agent, target, value)` on every settled spend with value — into the node's own recorder when one is bound (`valueRecorderOf`), else the global `valueRecorder`. Params are constructor immutables. |
@@ -296,6 +296,10 @@ any action that carries value or calldata.
 
 Session gating: `propose` requires a valid `SessionRegistry` key for
 `agent`, with `value <= maxValue` and, when pinned, `target == allowedTarget`.
+A key issued with `maxTotalValue` (`issueScopedTimedBudget`) may also propose
+at most that much value over its life: the router charges every propose that
+proceeds, escalated or not, through `recordProposal(agent, key, value)`, and
+the one that would cross it reverts `SessionTotalValueExceeded`.
 
 Events: `IntentCreated`, `IntentEscalated`, `IntentResolved`,
 `ActionExecuted(agent, target, value, callOk)` (`callOk` is always true: a
@@ -494,6 +498,9 @@ function issue(address agent, address key, uint64 expiresAt, bytes32 scopesHash,
                uint256 maxValue, address allowedTarget) external returns (uint256);        // issuer
 function issueScoped(address agent, address key, uint64 expiresAt, bytes32 scopesHash,
                      uint256 maxValue, address[] calldata allowedTargets) external returns (uint256);
+function issueScopedTimedBudget(/* issueScopedTimed args */, uint256 maxTotalValue)
+    external returns (uint256);                                 // 0 = no lifetime ceiling
+function remainingValue(address agent, address key) external view returns (uint256);
 function revoke(uint256 sessionId) external;                    // root, issuer or governor
 function setIssuer(address issuer) external;                    // root or governor
 function rotateRoot(address newRoot) external;                  // governor (root before one is bound)
@@ -551,7 +558,7 @@ An implementation conforms to LaCrew v0.1 if:
 4. constitutional actions execute only through the governance tiers above,
    with high-tier human final say and veto;
 5. off-chain actors sign with registry-issued session keys bounded by
-   `expiresAt`, `maxValue`, and `allowedTarget`.
+   `expiresAt`, `maxValue`, `allowedTarget` and, when set, `maxTotalValue`.
 
 Security process: see [`SECURITY.md`](./SECURITY.md). Threat notes:
 [`apps/docs/content/protocol/security.md`](./apps/docs/content/protocol/security.md).

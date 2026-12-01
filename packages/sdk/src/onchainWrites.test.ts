@@ -254,6 +254,7 @@ describe("issueSession picks the narrowest issuance the inputs allow", () => {
         issue: () => 42n,
         issueScoped: () => 42n,
         issueScopedTimed: () => 42n,
+        issueScopedTimedBudget: () => 42n,
       }),
     });
     const { sessionId } = await client.issueSession(input);
@@ -288,6 +289,17 @@ describe("issueSession picks the narrowest issuance the inputs allow", () => {
     assert.equal(args![6], 3600);
     assert.equal(args![8], 2);
   });
+
+  it("a lifetime value ceiling requires issueScopedTimedBudget", async () => {
+    const { functionName, args } = await issuedFunction({
+      ...base,
+      rate: { maxProposals: 2, ratePeriod: 60 },
+      maxTotalValue: 500n,
+    });
+    assert.equal(functionName, "issueScopedTimedBudget");
+    assert.equal(args![8], 2);
+    assert.equal(args![10], 500n);
+  });
 });
 
 describe("getSessions maps every bound the registry holds", () => {
@@ -309,6 +321,7 @@ describe("getSessions maps every bound the registry holds", () => {
           7200,
         ],
         rateLimits: () => [2, 60, 0n, 0],
+        valueBudgets: () => [500n, 120n],
         allowedTargetsOf: () => [TARGET_A, TARGET_B],
       }),
     });
@@ -325,6 +338,10 @@ describe("getSessions maps every bound the registry holds", () => {
     assert.deepEqual(session!.allowedTargets, [TARGET_A, TARGET_B]);
     assert.deepEqual(session!.window, { start: 3600, end: 7200 });
     assert.deepEqual(session!.rate, { maxProposals: 2, ratePeriod: 60 });
+    // The lifetime ceiling lives in its own mapping too; dropping it would let a
+    // rotation hand the agent an unbounded key.
+    assert.equal(session!.maxTotalValue, "500");
+    assert.equal(session!.spentValue, "120");
     assert.equal(session!.revoked, false);
   });
 
@@ -335,6 +352,7 @@ describe("getSessions maps every bound the registry holds", () => {
         sessionsOf: () => [1n],
         sessions: () => [WORKER, KEY, 1000n, 3n, 1000n, TARGET_A, false, true, 0, 0],
         rateLimits: () => [0, 0, 0n, 0],
+        valueBudgets: () => [0n, 0n],
         allowedTargetsOf: () => [],
       }),
     });
@@ -342,6 +360,7 @@ describe("getSessions maps every bound the registry holds", () => {
     assert.equal(session!.revoked, true);
     assert.equal(session!.window, undefined);
     assert.equal(session!.rate, undefined);
+    assert.equal(session!.maxTotalValue, undefined);
   });
 
   it("judges expiry against the latest block's time, not the local clock, reading it once", async () => {
@@ -369,6 +388,7 @@ describe("getSessions maps every bound the registry holds", () => {
           0,
         ],
         rateLimits: () => [0, 0, 0n, 0],
+        valueBudgets: () => [0n, 0n],
         allowedTargetsOf: () => [],
       }),
     });
@@ -385,6 +405,7 @@ describe("getSessions maps every bound the registry holds", () => {
         sessionsOf: () => [1n],
         sessions: () => [WORKER, KEY, 4102444800n, 3n, 1000n, TARGET_A, false, true, 0, 0],
         rateLimits: () => [0, 0, 0n, 0],
+        valueBudgets: () => [0n, 0n],
         allowedTargetsOf: () => [],
       }),
     });

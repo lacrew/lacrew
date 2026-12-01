@@ -741,6 +741,7 @@ export class SandboxLacrewClient implements ProtocolClient {
           if (!s.exists) continue;
           const expiresAtSec = Number(s.expiresAt);
           const rl = sessionRegistry.rateLimits(ctx, id);
+          const budget = sessionRegistry.valueBudgets(ctx, id);
           const pinned = sessionRegistry.allowedTargetsOf(ctx, id);
           out.push({
             agent: a,
@@ -759,6 +760,12 @@ export class SandboxLacrewClient implements ProtocolClient {
               rl.maxProposals === 0n
                 ? undefined
                 : { maxProposals: Number(rl.maxProposals), ratePeriod: Number(rl.ratePeriod) },
+            ...(budget.maxTotalValue === 0n
+              ? {}
+              : {
+                  maxTotalValue: budget.maxTotalValue.toString(),
+                  spentValue: budget.totalValue.toString(),
+                }),
             revoked: s.revoked || expiresAtSec <= nowSec,
           });
         }
@@ -779,6 +786,7 @@ export class SandboxLacrewClient implements ProtocolClient {
       const id = ctx.world.sessionRegistry.activeKeySession[addr(agent)]?.[addr(key)] ?? 0n;
       const s = sessionRegistry.sessions(ctx, id);
       const rl = sessionRegistry.rateLimits(ctx, id);
+      const budget = sessionRegistry.valueBudgets(ctx, id);
       return {
         ...base,
         window:
@@ -789,6 +797,14 @@ export class SandboxLacrewClient implements ProtocolClient {
           rl.maxProposals === 0n
             ? undefined
             : { maxProposals: Number(rl.maxProposals), ratePeriod: Number(rl.ratePeriod) },
+        ...(budget.maxTotalValue === 0n
+          ? {}
+          : {
+              valueBudget: {
+                maxTotalValue: budget.maxTotalValue,
+                spentValue: budget.totalValue,
+              },
+            }),
       };
     });
   }
@@ -805,8 +821,8 @@ export class SandboxLacrewClient implements ProtocolClient {
     const expiresAt = BigInt(input.expiresAtSec);
     // The same entry point the onchain client picks for the same input.
     const { result, simTxId: id } = this.commit(this.issuerAccount, (ctx) =>
-      input.window || input.rate
-        ? sessionRegistry.issueScopedTimed(
+      input.maxTotalValue
+        ? sessionRegistry.issueScopedTimedBudget(
             ctx,
             input.agent,
             input.key,
@@ -818,9 +834,10 @@ export class SandboxLacrewClient implements ProtocolClient {
             BigInt(input.window?.end ?? 0),
             BigInt(input.rate?.maxProposals ?? 0),
             BigInt(input.rate?.ratePeriod ?? 0),
+            input.maxTotalValue,
           )
-        : targets.length > 1
-          ? sessionRegistry.issueScoped(
+        : input.window || input.rate
+          ? sessionRegistry.issueScopedTimed(
               ctx,
               input.agent,
               input.key,
@@ -828,16 +845,30 @@ export class SandboxLacrewClient implements ProtocolClient {
               input.scopeMask,
               maxValue,
               targets,
+              BigInt(input.window?.start ?? 0),
+              BigInt(input.window?.end ?? 0),
+              BigInt(input.rate?.maxProposals ?? 0),
+              BigInt(input.rate?.ratePeriod ?? 0),
             )
-          : sessionRegistry.issue(
-              ctx,
-              input.agent,
-              input.key,
-              expiresAt,
-              input.scopeMask,
-              maxValue,
-              targets[0] ?? allowedTarget,
-            ),
+          : targets.length > 1
+            ? sessionRegistry.issueScoped(
+                ctx,
+                input.agent,
+                input.key,
+                expiresAt,
+                input.scopeMask,
+                maxValue,
+                targets,
+              )
+            : sessionRegistry.issue(
+                ctx,
+                input.agent,
+                input.key,
+                expiresAt,
+                input.scopeMask,
+                maxValue,
+                targets[0] ?? allowedTarget,
+              ),
     );
     return { sessionId: result.toString(), simTxId: id };
   }

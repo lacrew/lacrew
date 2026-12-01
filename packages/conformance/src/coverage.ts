@@ -41,6 +41,17 @@ export const NOT_SIMULATED: Record<string, string> = {
     "OpenZeppelin guard against transferring from the zero address; no caller can be it.",
   "SpendCapPolicy.GovernorAlreadySet":
     "Unreachable since setGovernor drops the admin: once a governor is bound nobody passes the admin check that precedes this one, so a second bind reverts NotAuthorized.",
+  "SpendCapPolicy.setEpochSchedule":
+    "Turns on the per-epoch budget, which is charged through the router's value recorder; the sandbox records no settled value (see EscalationRouter.setValueRecorder). The Foundry suite covers it (SpendCapEpochBudget.t.sol). TODO: mirror the epoch budget in the kernel once it records value.",
+  "SpendCapPolicy.setAgentEpochBudget":
+    "Per-agent epoch budget; not simulated for the same reason as setEpochSchedule.",
+  "SpendCapPolicy.setRecorder":
+    "Binds the router as the epoch budget's value recorder; not simulated for the same reason as setEpochSchedule.",
+  "SpendCapPolicy.recordValue":
+    "Called by the router on settled value; the sandbox records no settled value (see setEpochSchedule).",
+  "SpendCapPolicy.NotRecorder": "Raised only by recordValue, which is not simulated.",
+  "SpendCapPolicy.RecorderLocked": "Raised only by setRecorder, which is not simulated.",
+  "SpendCapPolicy.EpochStartInFuture": "Raised only by setEpochSchedule, which is not simulated.",
   "WhitelistPolicy.GovernorAlreadySet":
     "Unreachable since setGovernor drops the admin: once a governor is bound nobody passes the admin check that precedes this one, so a second bind reverts NotAuthorized.",
   "EscalationRouter.SessionRegistryNotSet":
