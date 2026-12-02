@@ -12,7 +12,7 @@ import { ROOT, STRANGER, Sim, T0, TARGET } from "./testkit.test.js";
 import * as token from "./token.js";
 import * as treasury from "./treasury.js";
 import { ZERO_ADDRESS, type Address, type Hex } from "./types.js";
-import { allocateAddress, blankWorld, transact, type Ctx } from "./world.js";
+import { allocateAddress, blankWorld, simAddress, transact, type Ctx } from "./world.js";
 
 const DEPLOYER = `0x${"11".repeat(20)}` as Address;
 const GOV = `0x${"33".repeat(20)}` as Address;
@@ -24,6 +24,10 @@ interface Governed {
   name: string;
   /** Who makes the one-time bind. */
   binder: Address;
+  /** What a stranger's bind reverts with: EpochStreamer gates it on its operator. */
+  strangerBind?: string;
+  /** What the binder's second bind reverts with: the policies drop their admin on the first. */
+  binderRebind?: string;
   bind: (ctx: Ctx, governor: Address) => void;
   setPending: (ctx: Ctx, pending: Address) => void;
   accept: (ctx: Ctx) => void;
@@ -45,10 +49,11 @@ function build(): { sim: Sim; all: Governed[] } {
   run((ctx) =>
     sessionRegistry.deploy(ctx, allocateAddress(ctx), ROOT, ctx.world.addresses.orgRegistry),
   );
+  // The policy modules are not in `world.addresses`: the test keeps their addresses itself.
+  const cap = simAddress(world.nonce + 1n);
   run((ctx) => policies.deploySpendCapPolicy(ctx, allocateAddress(ctx), 50n));
-  const cap = world.addresses.spendCapPolicy ?? ZERO_ADDRESS;
+  const whitelist = simAddress(world.nonce + 1n);
   run((ctx) => policies.deployWhitelistPolicy(ctx, allocateAddress(ctx)));
-  const whitelist = world.addresses.whitelistPolicy ?? ZERO_ADDRESS;
   run((ctx) =>
     escalationRouter.deploy(ctx, allocateAddress(ctx), ctx.world.addresses.orgRegistry, whitelist),
   );
@@ -116,6 +121,7 @@ function build(): { sim: Sim; all: Governed[] } {
     {
       name: "EpochStreamer",
       binder: DEPLOYER,
+      strangerBind: "NotOperator",
       bind: (ctx, g) => epochStreamer.setGovernor(ctx, g),
       setPending: (ctx, p) => epochStreamer.setPendingGovernor(ctx, p),
       accept: (ctx) => epochStreamer.acceptGovernor(ctx),
@@ -126,6 +132,8 @@ function build(): { sim: Sim; all: Governed[] } {
     {
       name: "SpendCapPolicy",
       binder: DEPLOYER,
+      strangerBind: "NotAuthorized",
+      binderRebind: "NotAuthorized",
       bind: (ctx, g) => policies.setGovernor(ctx, cap, g),
       setPending: (ctx, p) => policies.setPendingGovernor(ctx, cap, p),
       accept: (ctx) => policies.acceptGovernor(ctx, cap),
@@ -136,6 +144,8 @@ function build(): { sim: Sim; all: Governed[] } {
     {
       name: "WhitelistPolicy",
       binder: DEPLOYER,
+      strangerBind: "NotAuthorized",
+      binderRebind: "NotAuthorized",
       bind: (ctx, g) => policies.setGovernor(ctx, whitelist, g),
       setPending: (ctx, p) => policies.setPendingGovernor(ctx, whitelist, p),
       accept: (ctx) => policies.acceptGovernor(ctx, whitelist),
@@ -163,14 +173,14 @@ describe("kernel two-step governor hand-over", () => {
     for (const g of all) {
       // Nobody names a successor before a governor is bound.
       sim.reverts("NotAuthorized", g.binder, (ctx) => g.setPending(ctx, NEXT));
-      sim.reverts("NotAuthorized", STRANGER, (ctx) => g.bind(ctx, STRANGER));
+      sim.reverts(g.strangerBind ?? "NotAuthorized", STRANGER, (ctx) => g.bind(ctx, STRANGER));
       sim.send(g.binder, (ctx) => g.bind(ctx, GOV));
       assert.equal(g.governor(sim), GOV, g.name);
       assert.deepEqual(sim.lastEvent("GovernorUpdated").args, { governor: GOV }, g.name);
 
       // The bind is once: not even the governor binds again.
-      sim.reverts("GovernorAlreadySet", g.binder, (ctx) => g.bind(ctx, NEXT));
-      sim.reverts("GovernorAlreadySet", GOV, (ctx) => g.bind(ctx, NEXT));
+      sim.reverts(g.binderRebind ?? "GovernorAlreadySet", g.binder, (ctx) => g.bind(ctx, NEXT));
+      sim.reverts(g.strangerBind ?? "GovernorAlreadySet", GOV, (ctx) => g.bind(ctx, NEXT));
 
       // Only the governor names a pending one; a stranger, the binder and the pending cannot.
       for (const outsider of [STRANGER, g.binder, NEXT]) {
