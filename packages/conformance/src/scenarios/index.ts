@@ -1,6 +1,7 @@
 import type { Scenario } from "../scenario.js";
 import { fanOutScenarios } from "./fanOut.js";
 import { governanceScenarios } from "./governance.js";
+import { governorHandoverScenarios } from "./governorHandover.js";
 import { lifecycleScenarios } from "./lifecycle.js";
 import { policyScenarios } from "./policies.js";
 import { registryScenarios } from "./registry.js";
@@ -18,6 +19,7 @@ export const SCENARIOS: Scenario[] = [
   ...registryScenarios,
   ...fanOutScenarios,
   ...governanceScenarios,
+  ...governorHandoverScenarios,
   ...rootRotationScenarios,
   ...lifecycleScenarios,
 ];
