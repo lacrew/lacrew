@@ -11,7 +11,7 @@ Sibling private repo: `lacrew.xyz` (hosted cloud). Anything users must trust to 
 | Contracts    | Solidity 0.8.x, Foundry, OpenZeppelin; Ethereum Sepolia → Base mainnet |
 | Packages     | TypeScript, pnpm workspaces, Turborepo                                 |
 | Chain        | viem                                                                   |
-| Data         | Neon or Docker Postgres + Drizzle (`@lacrew/db`)                       |
+| Data         | Supabase or Docker Postgres + Drizzle (`@lacrew/db`)                   |
 | Orchestrator | Node 22+, Hono/Fastify, QueueProvider + pg-boss (BullMQ later)         |
 | Docs         | Fumadocs (Next.js static export → GitHub Pages)                        |
 

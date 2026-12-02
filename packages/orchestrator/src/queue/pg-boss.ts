@@ -1,5 +1,5 @@
 /**
- * Postgres-backed jobs via pg-boss (Neon or Docker).
+ * Postgres-backed jobs via pg-boss (Supabase or Docker).
  * TODO: BullMQ + Upstash Redis adapter when concurrency needs Redis.
  */
 

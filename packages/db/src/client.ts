@@ -1,7 +1,7 @@
 /**
- * Postgres client via postgres.js (Neon-compatible) + Drizzle.
+ * Postgres client via postgres.js (any Postgres) + Drizzle.
  * Local: docker compose → postgres://lacrew:lacrew@localhost:5432/lacrew
- * Hosted: paste Neon DATABASE_URL (sslmode=require).
+ * Hosted: paste the Supabase DATABASE_URL (sslmode=require).
  */
 
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -103,7 +103,7 @@ function logNotice(notice: { code?: string; message?: string }): void {
 
 export function createDb(url = getDatabaseUrl(), schemaName = getDatabaseSchema()): DbHandle {
   if (!url) {
-    throw new Error("DATABASE_URL is required (Neon or Docker Postgres)");
+    throw new Error("DATABASE_URL is required (Supabase or Docker Postgres)");
   }
   // `search_path` on every connection in the pool, not a one-off `SET`: the
   // pool opens connections lazily and reconnects on its own, so a session
