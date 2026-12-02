@@ -11,6 +11,10 @@ import {Treasury} from "./Treasury.sol";
 ///      `epochStart + (n - 1) * epochDuration`, so a compromised operator key can
 ///      stream at most one payroll per period (and at most the elapsed backlog),
 ///      never N payrolls in a single transaction.
+///
+///      Carry-over is capped at 1x the grant: each epoch tops a node's allowance up to
+///      `grantAmount`, never past it, so unspent allowance from idle epochs cannot
+///      accumulate into headroom larger than one budget period.
 contract EpochStreamer {
     Treasury public immutable treasury;
     /// @notice Timestamp at which epoch 1 unlocks.
@@ -144,7 +148,12 @@ contract EpochStreamer {
             address node = _recipients[i];
             uint256 amount = grantAmount[node];
             if (amount == 0) continue;
-            treasury.streamAllowance(node, amount, epoch);
+            // Carry-over cap: a node never holds more than one grant. Idle epochs
+            // do not bank headroom; only the shortfall is streamed and the rest of
+            // the grant stays unreserved in the treasury pool.
+            uint256 balance = treasury.allowanceBalance(node);
+            if (balance >= amount) continue;
+            treasury.streamAllowance(node, amount - balance, epoch);
         }
         emit EpochRun(epoch, n);
     }

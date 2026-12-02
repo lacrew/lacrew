@@ -48,14 +48,30 @@ contract EpochStreamerTest is Test {
         assertTrue(streamer.epochCompleted(1));
     }
 
-    function test_secondEpochAddsAgain() public {
+    /// Idle epochs do not bank headroom: the balance stays capped at one grant.
+    function test_idleEpochsDoNotAccumulatePastOneGrant() public {
         vm.startPrank(operator);
         streamer.runNextEpoch();
         vm.warp(block.timestamp + EPOCH);
         streamer.runNextEpoch();
         vm.stopPrank();
-        assertEq(treasury.allowanceBalance(worker), 200 * ONE);
+        assertEq(treasury.allowanceBalance(worker), 100 * ONE);
+        assertEq(treasury.totalReserved(), 150 * ONE);
+        assertEq(treasury.liquidBalance(), 5_000 * ONE - 150 * ONE);
         assertEq(streamer.currentEpoch(), 2);
+    }
+
+    /// A partly spent node is topped back up to exactly one grant, no more.
+    function test_topsUpOnlyTheSpentPortion() public {
+        vm.prank(operator);
+        streamer.runNextEpoch();
+        vm.prank(makeAddr("router"));
+        treasury.spendAllowance(worker, 30 * ONE);
+        vm.warp(block.timestamp + EPOCH);
+        vm.prank(operator);
+        streamer.runNextEpoch();
+        assertEq(treasury.allowanceBalance(worker), 100 * ONE);
+        assertEq(treasury.totalReserved(), 150 * ONE);
     }
 
     /// Regression (audit PoC): back-to-back epochs must not book N payrolls in one tx.
@@ -84,7 +100,7 @@ contract EpochStreamerTest is Test {
         streamer.runNextEpoch();
         vm.stopPrank();
         assertEq(streamer.currentEpoch(), 3);
-        assertEq(treasury.allowanceBalance(worker), 300 * ONE);
+        assertEq(treasury.allowanceBalance(worker), 100 * ONE);
     }
 
     function test_epochUnlockTime() public view {
