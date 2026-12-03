@@ -916,7 +916,7 @@ Env:
   PRIVATE_KEY               Deployer / writer key
   INDEXER_PATH              Local indexer JSON for audit/pending
   SEPOLIA_RPC_URL           Ethereum Sepolia deploy (first testnet)
-  DATABASE_URL              Neon or Docker Postgres (pg-boss / @lacrew/db)
+  DATABASE_URL              Supabase or Docker Postgres (pg-boss / @lacrew/db)
 `);
   }
 }

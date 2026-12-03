@@ -1,6 +1,6 @@
 import { defineConfig } from "drizzle-kit";
 
-/** Neon or Docker Postgres — same DATABASE_URL. */
+/** Supabase or Docker Postgres — same DATABASE_URL. */
 export default defineConfig({
   schema: "./src/schema/index.ts",
   out: "./drizzle",
