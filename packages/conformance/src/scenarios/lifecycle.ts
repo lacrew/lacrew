@@ -127,7 +127,9 @@ export const lifecycleScenarios: Scenario[] = [
     b.expect({ allowance: { worker: 200n * USDC } });
     // Neither spendable nor toppable.
     b.proposeReverts("StaleAllowance", "worker", "worker", "target", 10n * USDC, "Treasury");
-    b.reverts("StaleAllowance", "root", "@streamer", "runNextEpoch", [], "Treasury");
+    // A full allowance needs no top-up, so the epoch runs and streams nothing to the stale seat.
+    b.call("root", "@streamer", "runNextEpoch", [], { events: ["EpochRun"] });
+    b.expect({ allowance: { worker: 200n * USDC } });
 
     b.reverts("NotAuthorized", "stranger", "@treasury", "revokeAllowance", ["worker", 1n]);
     b.reverts("InsufficientAllowance", "root", "@treasury", "revokeAllowance", [
