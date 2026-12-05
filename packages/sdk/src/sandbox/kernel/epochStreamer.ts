@@ -161,7 +161,11 @@ function runEpochInternal(ctx: Ctx, epoch: bigint): void {
     const amount = state.grantAmount[node] ?? 0n;
     if (amount === 0n) continue;
     if (state.treasury !== ctx.world.addresses.treasury) throw new SimRevert(EVM_REVERT);
-    treasury.streamAllowance(asSender(ctx, self), node, amount, epoch);
+    // Carry-over cap: a node never holds more than one grant. Only the shortfall
+    // is streamed; the rest of the grant stays unreserved in the treasury pool.
+    const balance = ctx.world.treasury.allowanceBalance[node] ?? 0n;
+    if (balance >= amount) continue;
+    treasury.streamAllowance(asSender(ctx, self), node, amount - balance, epoch);
   }
   emit(ctx, self, CONTRACT, "EpochRun", { epoch, recipientCount: BigInt(n) });
 }

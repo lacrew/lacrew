@@ -179,7 +179,9 @@ describe("kernel Treasury allowance generations", () => {
       1n,
     );
     readd(sim, WORKER, NodeKind.WorkerAgent, MANAGER);
-    sim.reverts("StaleAllowance", ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
+    // A full allowance needs no top-up, so the epoch streams nothing to the stale seat.
+    sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
+    assert.equal(sim.world.treasury.allowanceBalance[WORKER], 200n * USDC);
     sim.reverts("StaleAllowance", WORKER, propose(1n));
   });
 

@@ -28,6 +28,8 @@ export const spendScenarios: Scenario[] = [
 
   scenario("a spend cap is inclusive, at propose and at approval", (b) => {
     b.crew();
+    // Top the worker up to 500 so the three spends below are not limited by its grant.
+    b.call("root", "@streamer", "setGrant", ["worker", 500n * USDC]);
     b.call("root", "@streamer", "runNextEpoch");
     b.allow("worker", "worker", "target", 50n * USDC);
     const justOver = b.escalate("worker", "worker", "target", 50n * USDC + 1n);
@@ -43,7 +45,7 @@ export const spendScenarios: Scenario[] = [
     b.resolve("manager", over, true, { events: ["IntentEscalated"] });
     b.expect({
       intents: { [exact]: { resolved: true, approved: true }, [over]: { awaiting: "root" } },
-      allowance: { worker: 100n * USDC - 1n },
+      allowance: { worker: 200n * USDC - 1n },
     });
   }),
 
@@ -70,6 +72,7 @@ export const spendScenarios: Scenario[] = [
 
   scenario("an escalation climbs to the root when the manager's own policy escalates", (b) => {
     b.crew();
+    b.call("root", "@streamer", "setGrant", ["worker", 400n * USDC]);
     b.call("root", "@streamer", "runNextEpoch");
     const intent = b.escalate("worker", "worker", "target", 250n * USDC);
     b.resolve("manager", intent, true, { events: ["IntentEscalated"] });
@@ -91,6 +94,7 @@ export const spendScenarios: Scenario[] = [
 
   scenario("the root finalizes even when its own policy would escalate", (b) => {
     b.crew();
+    b.call("root", "@streamer", "setGrant", ["worker", 400n * USDC]);
     b.call("root", "@streamer", "runNextEpoch");
     b.call("root", "@spendCap", "setAgentCap", ["root", 1n]);
     const intent = b.escalate("worker", "worker", "target", 250n * USDC);
@@ -222,6 +226,7 @@ export const spendScenarios: Scenario[] = [
     "an inactive or removed approver resolves nothing; the root resolves in its place",
     (b) => {
       b.crew();
+      b.call("root", "@streamer", "setGrant", ["worker", 500n * USDC]);
       b.call("root", "@streamer", "runNextEpoch");
       const first = b.escalate("worker", "worker", "target", 75n * USDC);
       const second = b.escalate("worker", "worker", "target", 250n * USDC);
@@ -240,7 +245,7 @@ export const spendScenarios: Scenario[] = [
       });
       b.expect({
         intents: { [first]: { resolved: true, approved: true, awaiting: "manager" } },
-        allowance: { worker: 325n * USDC },
+        allowance: { worker: 425n * USDC },
       });
 
       // Removed from the tree, the approver is gone for good; the intent is not stranded.
@@ -256,7 +261,7 @@ export const spendScenarios: Scenario[] = [
         },
         pending: [],
         nodes: { manager: null, worker: { parent: "root" } },
-        allowance: { worker: 75n * USDC },
+        allowance: { worker: 175n * USDC },
         balance: { target: 325n * USDC },
       });
     },

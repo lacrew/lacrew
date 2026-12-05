@@ -147,8 +147,9 @@ contract AuditPoC is Test {
         );
         s.runNextEpoch();
         vm.stopPrank();
-        assertEq(t.allowanceBalance(agentA), 400e6);
-        assertEq(t.liquidBalance(), 600e6);
+        // Idle epochs do not bank headroom: the balance stays at one grant.
+        assertEq(t.allowanceBalance(agentA), 100e6);
+        assertEq(t.liquidBalance(), 900e6);
     }
 
     /// @dev Covers: atomic settlement (#640) and exact-payment purchaseFor (#626). A

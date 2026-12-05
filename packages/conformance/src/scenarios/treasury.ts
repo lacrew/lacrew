@@ -6,7 +6,7 @@
 import { KIND, MAX_UINT256, USDC, scenario, type Scenario } from "../scenario.js";
 
 export const treasuryScenarios: Scenario[] = [
-  scenario("epochs stream grants, and an unspent allowance carries over", (b) => {
+  scenario("epochs stream grants, and an idle allowance is capped at one grant", (b) => {
     b.call("root", "@registry", "addNode", ["manager", KIND.manager, "root"]);
     b.call("root", "@registry", "addNode", ["worker", KIND.worker, "manager"]);
     b.call("root", "@whitelist", "setAllowed", ["target", true]);
@@ -25,28 +25,26 @@ export const treasuryScenarios: Scenario[] = [
       treasury: { total: 1_000n * USDC, reserved: 250n * USDC, liquid: 750n * USDC },
     });
 
+    // The worker spends 30 of its 200; the next epoch tops it back up to one grant, and
+    // the manager, who spent nothing, is not streamed again.
     b.allow("worker", "worker", "target", 30n * USDC);
     b.call("root", "@streamer", "runNextEpoch");
     b.expect(
       {
         epoch: 2,
-        allowance: { worker: 370n * USDC, manager: 100n * USDC },
-        treasury: { total: 970n * USDC, reserved: 470n * USDC, liquid: 500n * USDC },
+        allowance: { worker: 200n * USDC, manager: 50n * USDC },
+        treasury: { total: 970n * USDC, reserved: 250n * USDC, liquid: 720n * USDC },
       },
-      "what the worker did not spend is still its own",
+      "a spend is refilled to one grant, and idle epochs bank nothing more",
     );
 
     b.call("root", "@streamer", "runNextEpoch");
     b.call("root", "@streamer", "runNextEpoch");
     b.expect({
       epoch: 4,
-      allowance: { worker: 770n * USDC, manager: 200n * USDC },
-      treasury: { reserved: 970n * USDC, liquid: 0n },
+      allowance: { worker: 200n * USDC, manager: 50n * USDC },
+      treasury: { reserved: 250n * USDC, liquid: 720n * USDC },
     });
-
-    // One grant the treasury cannot cover refuses the whole epoch.
-    b.reverts("InsufficientTreasury", "root", "@streamer", "runNextEpoch", [], "Treasury");
-    b.expect({ epoch: 4, allowance: { worker: 770n * USDC } });
   }),
 
   scenario(
@@ -64,13 +62,13 @@ export const treasuryScenarios: Scenario[] = [
       b.reverts("EpochNotReady", "root", "@streamer", "runNextEpoch");
       b.warp(1_000);
       b.call("root", "@streamer", "runNextEpoch");
-      b.expect({ epoch: 2, allowance: { worker: 20n * USDC } });
+      b.expect({ epoch: 2, allowance: { worker: 10n * USDC } });
       // Time passing does not run epochs by itself: a backlog is drained one call at a time.
       b.warp(2_000);
       b.call("root", "@streamer", "runNextEpoch");
       b.call("root", "@streamer", "runNextEpoch");
       b.reverts("EpochNotReady", "root", "@streamer", "runNextEpoch");
-      b.expect({ epoch: 4, allowance: { worker: 40n * USDC } });
+      b.expect({ epoch: 4, allowance: { worker: 10n * USDC } });
     },
     // Periods far wider than the few seconds the deployment itself takes on a chain.
     { epoch: { startOffset: 2_000n, duration: 1_000n } },

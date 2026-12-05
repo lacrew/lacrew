@@ -42,17 +42,28 @@ describe("kernel EpochStreamer", () => {
     });
   });
 
-  it("carries an unspent allowance over into the next epoch", () => {
+  it("does not stack an idle allowance past one grant; the excess stays liquid", () => {
     const sim = funded();
     sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, WORKER, 200n * USDC));
     sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
     sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
-    assert.equal(allowanceOf(sim, WORKER), 400n * USDC);
+    assert.equal(allowanceOf(sim, WORKER), 200n * USDC);
     assert.equal(sim.world.epochStreamer.currentEpoch, 2n);
     assert.equal(
       sim.read((ctx) => treasury.liquidBalance(ctx)),
-      600n * USDC,
+      800n * USDC,
     );
+  });
+
+  it("tops up only the shortfall below the grant", () => {
+    const sim = funded();
+    sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, WORKER, 200n * USDC));
+    sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
+    sim.send(ROOT, (ctx) => treasury.revokeAllowance(ctx, WORKER, 30n * USDC));
+    assert.equal(allowanceOf(sim, WORKER), 170n * USDC);
+    sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
+    assert.equal(allowanceOf(sim, WORKER), 200n * USDC);
+    assert.equal(sim.world.epochStreamer.currentEpoch, 2n);
   });
 
   it("refuses an empty schedule", () => {
