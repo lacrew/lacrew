@@ -547,7 +547,7 @@ describe("kernel EscalationRouter: resolve", () => {
 
   it("the root resolves in place of a deactivated or removed approver, and nobody else", () => {
     const sim = crewOrg();
-    secondEpoch(sim);
+    secondEpoch(sim, 500n * USDC);
     sim.send(WORKER, propose(75n * USDC));
     sim.send(WORKER, propose(250n * USDC));
     sim.send(ROOT, (ctx) => orgRegistry.setActive(ctx, MANAGER, false));
@@ -584,7 +584,9 @@ describe("kernel EscalationRouter: resolve", () => {
 });
 
 /** Run a second epoch so the worker holds enough for a 250-unit intent. */
-function secondEpoch(sim: Sim): void {
+/** Raise the worker's grant and run the next epoch, topping its allowance up to that grant. */
+function secondEpoch(sim: Sim, grant = 400n * USDC): void {
+  sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, WORKER, grant));
   sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
 }
 
