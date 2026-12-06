@@ -98,6 +98,8 @@ export const NOT_SIMULATED: Record<string, string> = {
  * surface the coverage test checks; listed so the omission is on record.
  */
 export const NOT_SIMULATED_CONTRACTS: Record<string, string> = {
+  StandingApprovalPolicy:
+    "Per-node module fed by the router's value recorder, like CumulativeValuePolicy; a sandbox org records no settled value and models neither module. Covered by StandingApprovalPolicy.t.sol and StandingApprovalRouter.t.sol. TODO: mirror the module and the router's value recording in the kernel.",
   MarketplacePayments:
     "Buyer-to-seller settlement in real tokens. The sandbox client refuses its methods with SandboxNeedsChainError. Listing ids are derived onchain as keccak256(abi.encode(seller, catalogId)); that derivation is pinned by MarketplacePayments.t.sol (squatting regression) and an SDK test vector, not by a sandbox scenario.",
   MockWETH:

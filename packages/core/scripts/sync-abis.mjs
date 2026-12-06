@@ -55,6 +55,11 @@ const CONTRACTS = [
     exportName: "cumulativeValuePolicyAbi",
   },
   {
+    name: "StandingApprovalPolicy",
+    file: "StandingApprovalPolicy.sol/StandingApprovalPolicy.json",
+    exportName: "standingApprovalPolicyAbi",
+  },
+  {
     name: "TimeWindowPolicy",
     file: "TimeWindowPolicy.sol/TimeWindowPolicy.json",
     exportName: "timeWindowPolicyAbi",
@@ -95,6 +100,10 @@ const BYTECODE_CONTRACTS = [
   {
     file: "CumulativeValuePolicy.sol/CumulativeValuePolicy.json",
     exportName: "cumulativeValuePolicyBytecode",
+  },
+  {
+    file: "StandingApprovalPolicy.sol/StandingApprovalPolicy.json",
+    exportName: "standingApprovalPolicyBytecode",
   },
   {
     file: "TimeWindowPolicy.sol/TimeWindowPolicy.json",
