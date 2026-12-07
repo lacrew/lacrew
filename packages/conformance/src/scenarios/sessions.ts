@@ -25,6 +25,21 @@ export const sessionScenarios: Scenario[] = [
     });
   }),
 
+  scenario("the router's session registry can be replaced but never cleared", (b) => {
+    b.crew();
+    b.session();
+    b.reverts("NotAuthorized", "stranger", "@router", "setSessionRegistry", ["zero"]);
+    b.reverts("ZeroAddress", "root", "@router", "setSessionRegistry", ["zero"]);
+    // The refused clear changed nothing: keys still pass, strangers still do not.
+    b.allow("key", "worker", "target", 1n);
+    b.proposeReverts("InvalidSession", "stranger", "worker", "target", 1n);
+    // Replacing it with itself is allowed.
+    b.call("root", "@router", "setSessionRegistry", ["@sessions"], {
+      events: ["SessionRegistryUpdated"],
+    });
+    b.allow("key", "worker", "target", 1n);
+  }),
+
   scenario("session scope: proposing and settling are separate grants", (b) => {
     b.crew();
     b.session({ mask: PROPOSE });
@@ -133,7 +148,30 @@ export const sessionScenarios: Scenario[] = [
     b.proposeReverts("RateLimitExceeded", "key", "worker", "target", 1n, "SessionRegistry");
   }),
 
+  scenario("a session's lifetime value ceiling stops a split spend", (b) => {
+    b.crew();
+    b.session({ maxValue: 75n * USDC, maxTotalValue: 100n * USDC });
+    b.allow("key", "worker", "target", 40n * USDC);
+    // Escalated proposes count too: the ceiling is on what the key puts forward.
+    b.escalate("key", "worker", "target", 55n * USDC);
+    b.proposeReverts(
+      "SessionTotalValueExceeded",
+      "key",
+      "worker",
+      "target",
+      5n * USDC + 1n,
+      "SessionRegistry",
+    );
+    // A propose that reverts is not charged: exactly the rest still fits.
+    b.allow("key", "worker", "target", 5n * USDC);
+    b.proposeReverts("SessionTotalValueExceeded", "key", "worker", "target", 1n, "SessionRegistry");
+    // Zero value is free, and the agent itself is not bound by its key's ceiling.
+    b.allow("key", "worker", "target", 0n);
+    b.allow("worker", "worker", "target", 1n);
+  }),
+
   scenario("who may issue a session, and what an issue must look like", (b) => {
+    b.crew();
     b.reverts("NotAuthorized", "stranger", "@sessions", "issue", [
       "worker",
       "key",
@@ -161,13 +199,20 @@ export const sessionScenarios: Scenario[] = [
     b.call("root", "@sessions", "setIssuer", ["issuer"]);
     b.session({ from: "issuer", ttl: 30 * DAY });
     b.sessionReverts("ExpiryExceedsIssuerTtl", { from: "issuer", ttl: 30 * DAY + 1 });
-    b.session({ key: "key2", ttl: 365 * DAY });
+    const rootKey2 = b.session({ key: "key2", ttl: 365 * DAY });
 
     b.reverts("NotAuthorized", "issuer", "@sessions", "setMaxIssuerTtl", [BigInt(HOUR)]);
     b.reverts("ZeroTtl", "root", "@sessions", "setMaxIssuerTtl", [0n]);
     b.call("root", "@sessions", "setMaxIssuerTtl", [BigInt(HOUR)]);
     b.sessionReverts("ExpiryExceedsIssuerTtl", { from: "issuer", ttl: HOUR + 1 });
     b.session({ from: "issuer", ttl: HOUR });
+
+    // The issuer acts for agents only: never the root, a peer human or a stranger,
+    // and never over a session the root issued.
+    b.sessionReverts("IssuerAgentNotEligible", { from: "issuer", agent: "root", ttl: HOUR });
+    b.sessionReverts("IssuerAgentNotEligible", { from: "issuer", agent: "stranger", ttl: HOUR });
+    b.sessionReverts("NotAuthorized", { from: "issuer", key: "key2", ttl: HOUR });
+    b.reverts("NotAuthorized", "issuer", "@sessions", "revoke", [BigInt(rootKey2)]);
 
     // The ceiling is added to the timestamp in 64 bits, checked.
     b.call("root", "@sessions", "setMaxIssuerTtl", [MAX_UINT64]);
@@ -177,7 +222,7 @@ export const sessionScenarios: Scenario[] = [
     b.reverts("ZeroAddress", "root", "@sessions", "setEscalationRouter", ["zero"]);
     b.call("root", "@sessions", "setEscalationRouter", ["@router"]);
     // Only the router counts proposals into a key's window.
-    b.reverts("NotAuthorized", "stranger", "@sessions", "recordProposal", ["worker", "key"]);
+    b.reverts("NotAuthorized", "stranger", "@sessions", "recordProposal", ["worker", "key", 0n]);
     b.expect({
       keys: [
         { agent: "worker", key: "key", valid: true },

@@ -10,6 +10,10 @@ import { allocateAddress, blankWorld, inertEnv, transact, type Ctx, type World }
 const HOUR = 3_600n;
 const VOTING_PERIOD = 3n * ONE_DAY;
 const TIMELOCK = ONE_DAY;
+const LOW_DELAY = ONE_DAY;
+/** Stub selectors the module allow-lists for the low tier in these tests. */
+const LOW_ACTION: Hex = "0x12345678";
+const FAILING_ACTION: Hex = "0xff000000";
 
 /** Calldata the stub env understands: it runs the named action as the caller. */
 const ACTIONS: Record<Hex, (ctx: Ctx) => void> = {
@@ -38,9 +42,11 @@ function module(rootPower = 2n): Sim & { calls: Array<{ target: Address; data: H
       sim.calls.push({ target, data });
       const self = (ctx.world as World).addresses.governanceModule;
       if (target === self) ACTIONS[data]?.(ctx as Ctx);
-      else if (data === "0xff00") throw new SimRevert("Boom");
+      else if (data === "0xff00" || data === FAILING_ACTION) throw new SimRevert("Boom");
     },
   };
+  sim.send(ROOT, (ctx) => governance.setLowTierSelector(ctx, LOW_ACTION, true));
+  sim.send(ROOT, (ctx) => governance.setLowTierSelector(ctx, FAILING_ACTION, true));
   return sim;
 }
 
@@ -48,7 +54,7 @@ const self = (sim: Sim) => sim.world.addresses.governanceModule;
 const proposal = (sim: Sim, id: bigint) => sim.read((ctx) => governance.proposals(ctx, id));
 const agentSeat = (sim: Sim, voter: Address, power = 1n) =>
   sim.send(ROOT, (ctx) => governance.setVotingPower(ctx, voter, power, SeatRole.Agent));
-const low = (sim: Sim, data: Hex = "0x1234", from: Address = ROOT) =>
+const low = (sim: Sim, data: Hex = LOW_ACTION, from: Address = ROOT) =>
   sim.send(from, (ctx) => governance.propose(ctx, Tier.Low, TARGET, data));
 const high = (sim: Sim, target: Address, data: Hex, from: Address = ROOT) =>
   sim.send(from, (ctx) => governance.propose(ctx, Tier.High, target, data));
@@ -244,19 +250,23 @@ describe("kernel GovernanceModule: parameters", () => {
 describe("kernel GovernanceModule: proposals", () => {
   it("binds a proposal to its target and calldata", () => {
     const sim = module();
-    const id = low(sim, "0x1234", STRANGER);
+    // Only a seated voter may propose.
+    sim.reverts("NoVotingPower", STRANGER, (ctx) =>
+      governance.propose(ctx, Tier.High, TARGET, LOW_ACTION),
+    );
+    const id = low(sim);
     assert.equal(id, 1n);
     assert.deepEqual(proposal(sim, id), {
-      proposer: STRANGER,
+      proposer: ROOT,
       tier: Tier.Low,
       target: TARGET,
-      actionHash: inertEnv.actionHash(TARGET, "0x1234"),
-      data: "0x1234",
+      actionHash: inertEnv.actionHash(TARGET, LOW_ACTION),
+      data: LOW_ACTION,
       yesVotes: 0n,
       noVotes: 0n,
       yesHumanVotes: 0n,
       deadline: T0 + VOTING_PERIOD,
-      eta: 0n,
+      eta: T0 + LOW_DELAY,
       state: ProposalState.Active,
     });
     const h = high(sim, TARGET, "0x");
@@ -280,8 +290,60 @@ describe("kernel GovernanceModule: proposals", () => {
     sim.reverts("GovernorTransferNotHighTier", ROOT, (ctx) =>
       governance.propose(ctx, Tier.Low, TARGET, "0xC42CF535"),
     );
-    sim.send(ROOT, (ctx) => governance.propose(ctx, Tier.Low, TARGET, "0xc42cf5"));
+    sim.reverts("ActionNotLowTier", ROOT, (ctx) =>
+      governance.propose(ctx, Tier.Low, TARGET, "0xc42cf5"),
+    );
     sim.send(ROOT, (ctx) => governance.propose(ctx, Tier.High, TARGET, setGovernor));
+  });
+
+  it("carries only allow-listed actions on the low tier", () => {
+    const sim = module();
+    const fire = `0xb2b99ec9${"00".repeat(32)}` as Hex;
+    const err = sim.reverts("ActionNotLowTier", ROOT, (ctx) =>
+      governance.propose(ctx, Tier.Low, TARGET, fire),
+    );
+    assert.deepEqual(err.args, { selector: "0xb2b99ec9" });
+    sim.send(ROOT, (ctx) => governance.propose(ctx, Tier.High, TARGET, fire));
+
+    // A hire rides the low tier, unless it would seat a HumanRoot node.
+    const word = (n: number) => n.toString(16).padStart(64, "0");
+    const hire = (kind: number) =>
+      `${governance.ADD_NODE_SELECTOR}${word(1)}${word(kind)}${word(2)}` as Hex;
+    sim.send(ROOT, (ctx) => governance.propose(ctx, Tier.Low, TARGET, hire(2)));
+    sim.reverts("ActionNotLowTier", ROOT, (ctx) =>
+      governance.propose(ctx, Tier.Low, TARGET, hire(0)),
+    );
+    sim.reverts("ActionNotLowTier", ROOT, (ctx) =>
+      governance.propose(ctx, Tier.Low, TARGET, governance.ADD_NODE_SELECTOR as Hex),
+    );
+
+    // The list is the root's (or governance's) to curate; a governor transfer never joins it.
+    sim.reverts("NotHumanRoot", STRANGER, (ctx) =>
+      governance.setLowTierSelector(ctx, "0xb2b99ec9", true),
+    );
+    sim.reverts("GovernorTransferNotHighTier", ROOT, (ctx) =>
+      governance.setLowTierSelector(ctx, governance.SET_GOVERNOR_SELECTOR as Hex, true),
+    );
+    sim.send(ROOT, (ctx) => governance.setLowTierSelector(ctx, "0xB2B99EC9", true));
+    assert.deepEqual(sim.lastEvent("LowTierSelectorUpdated").args, {
+      selector: "0xb2b99ec9",
+      allowed: true,
+    });
+    sim.send(ROOT, (ctx) => governance.propose(ctx, Tier.Low, TARGET, fire));
+  });
+
+  it("bounds and gates the low-tier delay", () => {
+    const sim = module();
+    sim.reverts("NotHumanRoot", STRANGER, (ctx) => governance.setLowTierDelay(ctx, 0n));
+    sim.reverts("InvalidLowTierDelay", ROOT, (ctx) =>
+      governance.setLowTierDelay(ctx, 30n * ONE_DAY + 1n),
+    );
+    sim.send(ROOT, (ctx) => governance.setLowTierDelay(ctx, HOUR));
+    assert.equal(
+      sim.read((ctx) => governance.lowTierDelay(ctx)),
+      HOUR,
+    );
+    assert.equal(proposal(sim, low(sim)).eta, sim.now + HOUR);
   });
 
   it("weighs votes by seat and refuses double votes and seatless voters", () => {
@@ -321,13 +383,13 @@ describe("kernel GovernanceModule: proposals", () => {
 
   it("executes a low-tier proposal once quorum is met, calling the target as itself", () => {
     const sim = module();
-    const id = low(sim, "0x1234");
+    const id = low(sim);
     sim.reverts("QuorumNotMet", ROOT, execute(id));
-    sim.reverts("QuorumNotMet", ROOT, execute(99n));
+    // The root is every human seat, so its yes skips the low-tier delay.
     vote(sim, ROOT, id);
     sim.send(STRANGER, execute(id));
     assert.equal(proposal(sim, id).state, ProposalState.Executed);
-    assert.deepEqual(sim.calls, [{ target: TARGET, data: "0x1234" }]);
+    assert.deepEqual(sim.calls, [{ target: TARGET, data: LOW_ACTION }]);
     assert.deepEqual(sim.lastEvent("ProposalExecuted").args, { proposalId: id });
     sim.reverts("ProposalNotActive", ROOT, execute(id));
   });
@@ -337,6 +399,10 @@ describe("kernel GovernanceModule: proposals", () => {
     agentSeat(sim, MANAGER, 5n);
     const lowId = low(sim);
     vote(sim, MANAGER, lowId);
+    // No human has weighed in: the delay holds the proposal open for them.
+    const err = sim.reverts("TimelockNotElapsed", ROOT, execute(lowId));
+    assert.deepEqual(err.args, { proposalId: lowId, eta: sim.now + LOW_DELAY });
+    sim.warp(LOW_DELAY);
     sim.send(ROOT, execute(lowId));
 
     const highId = high(sim, TARGET, "0x");
@@ -395,6 +461,96 @@ describe("kernel GovernanceModule: proposals", () => {
     sim.reverts("ProposalNotActive", ROOT, (ctx) => governance.veto(ctx, id));
     sim.reverts("ProposalNotActive", ROOT, execute(id));
     sim.reverts("ProposalNotActive", ROOT, (ctx) => governance.vote(ctx, id, true));
+  });
+
+  describe("the outgoing root's veto on its own rotation", () => {
+    const word = (a: Address) => a.slice(2).padStart(64, "0");
+    const rotation = (to: Address, selector: Hex = governance.ROTATE_ROOT_ROOTED_SELECTOR): Hex =>
+      `${selector}${word(to)}` as Hex;
+    const rotate = (sim: Sim, from: Address = ROOT) =>
+      high(sim, self(sim), rotation(STRANGER), from);
+    const veto = (id: bigint) => (ctx: Ctx) => governance.veto(ctx, id);
+
+    it("is refused once another human voted yes, while any other human's veto still works", () => {
+      const sim = module();
+      admitSecondHuman(sim);
+      const id = rotate(sim, SECOND_HUMAN);
+      vote(sim, SECOND_HUMAN, id);
+      sim.reverts("OutgoingRootVetoIgnored", ROOT, veto(id));
+      assert.equal(proposal(sim, id).state, ProposalState.Active);
+      sim.send(SECOND_HUMAN, veto(id));
+      assert.equal(proposal(sim, id).state, ProposalState.Vetoed);
+    });
+
+    it("applies to the single-address rotateRoot selector too", () => {
+      const sim = module();
+      admitSecondHuman(sim);
+      const id = high(sim, self(sim), rotation(STRANGER, governance.ROTATE_ROOT_SELECTOR));
+      vote(sim, SECOND_HUMAN, id);
+      sim.reverts("OutgoingRootVetoIgnored", ROOT, veto(id));
+    });
+
+    it("stands until another human votes yes; the root's own yes does not count", () => {
+      const sim = module();
+      admitSecondHuman(sim);
+      const id = rotate(sim);
+      vote(sim, ROOT, id);
+      sim.send(ROOT, veto(id));
+      assert.equal(proposal(sim, id).state, ProposalState.Vetoed);
+    });
+
+    it("stands when the other human voted no", () => {
+      const sim = module();
+      admitSecondHuman(sim);
+      const id = rotate(sim);
+      vote(sim, SECOND_HUMAN, id, false);
+      sim.send(ROOT, veto(id));
+      assert.equal(proposal(sim, id).state, ProposalState.Vetoed);
+    });
+
+    it("a sole human root keeps its veto", () => {
+      const sim = module();
+      const id = rotate(sim);
+      vote(sim, ROOT, id);
+      sim.send(ROOT, veto(id));
+      assert.equal(proposal(sim, id).state, ProposalState.Vetoed);
+    });
+
+    it("an agent's yes does not count", () => {
+      const sim = module();
+      agentSeat(sim, MANAGER, 1n);
+      const id = rotate(sim);
+      vote(sim, MANAGER, id);
+      sim.send(ROOT, veto(id));
+      assert.equal(proposal(sim, id).state, ProposalState.Vetoed);
+    });
+
+    it("a yes from a human unseated since no longer counts", () => {
+      const sim = module();
+      admitSecondHuman(sim);
+      const id = rotate(sim);
+      vote(sim, SECOND_HUMAN, id);
+      sim.reverts("OutgoingRootVetoIgnored", ROOT, veto(id));
+      const out = high(sim, self(sim), "0xaa02");
+      vote(sim, ROOT, out);
+      sim.warp(VOTING_PERIOD + TIMELOCK + 1n);
+      sim.send(ROOT, execute(out));
+      assert.equal(sim.world.governance.seatRole[SECOND_HUMAN], SeatRole.None);
+      sim.send(ROOT, veto(id));
+      assert.equal(proposal(sim, id).state, ProposalState.Vetoed);
+    });
+
+    it("leaves the root's veto on other proposals, and on a rotation to itself", () => {
+      const sim = module();
+      admitSecondHuman(sim);
+      const other = high(sim, TARGET, "0x", SECOND_HUMAN);
+      vote(sim, SECOND_HUMAN, other);
+      sim.send(ROOT, veto(other));
+      const same = high(sim, self(sim), rotation(ROOT), SECOND_HUMAN);
+      vote(sim, SECOND_HUMAN, same);
+      sim.send(ROOT, veto(same));
+      assert.equal(proposal(sim, same).state, ProposalState.Vetoed);
+    });
   });
 
   it("refuses to veto an id no proposal holds yet", () => {
@@ -457,19 +613,81 @@ describe("kernel GovernanceModule: proposals", () => {
     assert.deepEqual(sim.calls, []);
   });
 
-  it("before the deadline, quorum executes even when no outweighs yes", () => {
+  it("executes on the last second of the execution window and expires a second later", () => {
+    const sim = module();
+    const window = 14n * ONE_DAY;
+    const edge = low(sim);
+    vote(sim, ROOT, edge);
+    const stale = low(sim);
+    vote(sim, ROOT, stale);
+    // A low-tier proposal's eta (a day) precedes its deadline (three days): the deadline governs.
+    sim.warp(VOTING_PERIOD + window);
+    sim.send(STRANGER, execute(edge));
+    assert.equal(proposal(sim, edge).state, ProposalState.Executed);
+    sim.warp(1n);
+    const mark = sim.events.length;
+    // No revert, no call: a stale yes-majority is closed instead of cashed in.
+    sim.send(STRANGER, execute(stale));
+    assert.equal(proposal(sim, stale).state, ProposalState.Expired);
+    assert.deepEqual(sim.eventNames(mark), ["ProposalExpired"]);
+    assert.deepEqual(sim.lastEvent("ProposalExpired").args, { proposalId: stale });
+    assert.deepEqual(sim.calls, [{ target: TARGET, data: LOW_ACTION }]);
+    sim.reverts("ProposalNotActive", ROOT, execute(stale));
+    sim.reverts("ProposalNotActive", ROOT, (ctx) => governance.vote(ctx, stale, true));
+  });
+
+  it("gives a high-tier proposal its timelock on top of the deadline before it expires", () => {
+    const sim = module();
+    const id = high(sim, TARGET, LOW_ACTION);
+    vote(sim, ROOT, id);
+    // eta = deadline + timelock is the later of the two, so the window ends a timelock later.
+    sim.warp(VOTING_PERIOD + TIMELOCK + 14n * ONE_DAY);
+    sim.send(STRANGER, execute(id));
+    assert.equal(proposal(sim, id).state, ProposalState.Executed);
+
+    const late = high(sim, TARGET, LOW_ACTION);
+    vote(sim, ROOT, late);
+    sim.warp(VOTING_PERIOD + TIMELOCK + 14n * ONE_DAY + 1n);
+    sim.send(STRANGER, execute(late));
+    assert.equal(proposal(sim, late).state, ProposalState.Expired);
+  });
+
+  it("expires an id nobody proposed, whose deadline is zero", () => {
+    const sim = module();
+    sim.send(ROOT, execute(99n));
+    assert.equal(proposal(sim, 99n).state, ProposalState.Expired);
+  });
+
+  it("before the deadline, a proposal that does not out-vote the no side cannot execute", () => {
     const sim = module();
     agentSeat(sim, MANAGER, 3n);
     const id = low(sim);
     vote(sim, ROOT, id);
     vote(sim, MANAGER, id, false);
+    sim.reverts("Outvoted", ROOT, execute(id));
+    assert.equal(proposal(sim, id).state, ProposalState.Active);
+  });
+
+  it("two agents tied with the root neither execute nor survive the deadline", () => {
+    const sim = module();
+    agentSeat(sim, MANAGER, 1n);
+    agentSeat(sim, WORKER, 1n);
+    const id = low(sim, LOW_ACTION, MANAGER);
+    vote(sim, MANAGER, id);
+    vote(sim, WORKER, id);
+    sim.reverts("TimelockNotElapsed", ROOT, execute(id));
+    vote(sim, ROOT, id, false);
+    sim.warp(LOW_DELAY);
+    sim.reverts("Outvoted", ROOT, execute(id));
+    sim.warp(VOTING_PERIOD);
     sim.send(ROOT, execute(id));
-    assert.equal(proposal(sim, id).state, ProposalState.Executed);
+    assert.equal(proposal(sim, id).state, ProposalState.Defeated);
+    assert.deepEqual(sim.calls, []);
   });
 
   it("a failing action reverts the execution and leaves the proposal active", () => {
     const sim = module();
-    const id = low(sim, "0xff00");
+    const id = low(sim, FAILING_ACTION);
     vote(sim, ROOT, id);
     const err = sim.reverts("ActionFailed", ROOT, execute(id));
     assert.deepEqual(err.args, { target: TARGET });
@@ -486,5 +704,117 @@ describe("kernel GovernanceModule: proposals", () => {
     vote(sim, ROOT, timing);
     sim.send(STRANGER, execute(timing));
     assert.equal(sim.world.governance.votingPeriod, HOUR);
+  });
+});
+
+describe("kernel GovernanceModule: seat snapshots (LC-17)", () => {
+  const snapshot = (sim: Sim, id: bigint) =>
+    sim.read((ctx) => governance.proposalSnapshots(ctx, id));
+
+  it("records the seat epoch, the tier's quorum, the weights and the fast path at creation", () => {
+    const sim = module();
+    agentSeat(sim, MANAGER, 1n);
+    const id = low(sim);
+    const snap = snapshot(sim, id);
+    assert.equal(snap.seatEpoch, sim.world.governance.seatEpoch);
+    assert.equal(
+      snap.quorum,
+      sim.read((ctx) => governance.effectiveQuorumYes(ctx)),
+    );
+    assert.equal(snap.totalVotingPower, 3n);
+    assert.equal(snap.totalHumanVotingPower, 2n);
+    assert.equal(snap.unanimityFastPath, true);
+  });
+
+  it("a seat granted after creation cannot vote on it", () => {
+    const sim = module();
+    const id = low(sim);
+    agentSeat(sim, MANAGER, 5n);
+    sim.reverts("NotSeatedAtProposal", MANAGER, (ctx) => governance.vote(ctx, id, true));
+    sim.reverts("NoVotingPower", STRANGER, (ctx) => governance.vote(ctx, id, true));
+    const next = low(sim);
+    vote(sim, MANAGER, next);
+    assert.equal(proposal(sim, next).yesVotes, 5n);
+  });
+
+  it("a weight changed mid-vote votes with its snapshot weight", () => {
+    const sim = module();
+    agentSeat(sim, MANAGER, 1n);
+    const id = low(sim);
+    agentSeat(sim, MANAGER, 9n);
+    vote(sim, MANAGER, id, false);
+    assert.equal(proposal(sim, id).noVotes, 1n);
+  });
+
+  it("a quorum raised mid-vote does not move the bar", () => {
+    const sim = module();
+    const id = low(sim);
+    vote(sim, ROOT, id);
+    agentSeat(sim, MANAGER, 10n);
+    sim.send(ROOT, (ctx) => governance.setQuorumYes(ctx, 10n));
+    sim.warp(LOW_DELAY);
+    sim.send(ROOT, execute(id));
+    assert.equal(proposal(sim, id).state, ProposalState.Executed);
+  });
+
+  it("a human admitted mid-vote neither votes on it nor raises its unanimity bar", () => {
+    const sim = module();
+    const id = high(sim, TARGET, "0x");
+    vote(sim, ROOT, id);
+    admitSecondHuman(sim);
+    assert.equal(sim.world.governance.totalHumanVotingPower, 4n);
+    sim.reverts("NotSeatedAtProposal", SECOND_HUMAN, (ctx) => governance.vote(ctx, id, false));
+    sim.send(ROOT, execute(id));
+    assert.equal(proposal(sim, id).state, ProposalState.Executed);
+  });
+
+  it("the fast-path switch is read from the snapshot", () => {
+    const sim = module();
+    const id = high(sim, TARGET, "0x");
+    vote(sim, ROOT, id);
+    sim.send(ROOT, (ctx) => governance.setUnanimityFastPath(ctx, false));
+    sim.send(ROOT, execute(id));
+    assert.equal(proposal(sim, id).state, ProposalState.Executed);
+  });
+
+  it("a seat revoked after creation keeps its snapshot weight on it, and only on it", () => {
+    const sim = module();
+    agentSeat(sim, MANAGER, 1n);
+    const id = low(sim);
+    sim.send(ROOT, (ctx) => governance.setVotingPower(ctx, MANAGER, 0n, SeatRole.None));
+    vote(sim, MANAGER, id, false);
+    assert.equal(proposal(sim, id).noVotes, 1n);
+    const next = low(sim);
+    sim.reverts("NoVotingPower", MANAGER, (ctx) => governance.vote(ctx, next, false));
+  });
+
+  it("seatAt reads each checkpoint", () => {
+    const sim = module();
+    const e0 = sim.world.governance.seatEpoch;
+    agentSeat(sim, MANAGER, 3n);
+    const e1 = sim.world.governance.seatEpoch;
+    agentSeat(sim, WORKER, 1n);
+    agentSeat(sim, MANAGER, 5n);
+    const e2 = sim.world.governance.seatEpoch;
+    const at = (epoch: bigint) => sim.read((ctx) => governance.seatAt(ctx, MANAGER, epoch));
+    assert.deepEqual(at(e0), { power: 0n, role: SeatRole.None });
+    assert.deepEqual(at(e1), { power: 3n, role: SeatRole.Agent });
+    assert.deepEqual(at(e1 + 1n), { power: 3n, role: SeatRole.Agent });
+    assert.deepEqual(at(e2), { power: 5n, role: SeatRole.Agent });
+  });
+
+  it("backfills a world saved before seat snapshots existed", () => {
+    const sim = module();
+    agentSeat(sim, MANAGER, 1n);
+    const id = low(sim);
+    const g = sim.world.governance as Partial<governance.GovernanceState> &
+      governance.GovernanceState;
+    delete (g as Partial<governance.GovernanceState>).seatCheckpoints;
+    delete (g as Partial<governance.GovernanceState>).proposalSnapshots;
+    governance.backfillSeatSnapshots(g);
+    vote(sim, MANAGER, id);
+    vote(sim, ROOT, id);
+    assert.equal(proposal(sim, id).yesVotes, 3n);
+    assert.equal(snapshot(sim, id).totalVotingPower, 3n);
   });
 });

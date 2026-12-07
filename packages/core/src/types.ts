@@ -6,7 +6,17 @@ export type Verdict = "ALLOW" | "ESCALATE" | "DENY";
 
 export type GovernanceTier = "low" | "high";
 
-export type GovernanceProposalState = "active" | "executed" | "vetoed" | "defeated";
+/**
+ * The tier a hire proposal defaults to. GovernanceModule carries only an agent
+ * hire on the low tier (its seeded `lowTierSelector`); a `human_root` node is a
+ * final approver and always high tier. Every other governed action is high tier
+ * unless the org allow-lists its selector.
+ */
+export function defaultHireTier(kind: NodeKind): GovernanceTier {
+  return kind === "human_root" ? "high" : "low";
+}
+
+export type GovernanceProposalState = "active" | "executed" | "vetoed" | "defeated" | "expired";
 
 /** Onchain governance proposal as read from GovernanceModule. */
 export interface GovernanceProposal {
@@ -28,6 +38,31 @@ export interface GovernanceProposal {
   deadline: number;
   eta: number;
   state: GovernanceProposalState;
+  /**
+   * What the proposal is decided on, frozen when it was created. Absent from
+   * clients that do not read it (the in-memory test client).
+   */
+  snapshot?: GovernanceProposalSnapshot;
+}
+
+/**
+ * `GovernanceModule.proposalSnapshots(id)`: the electorate and the bars a
+ * proposal was created with. Votes are weighed by each seat as it stood at
+ * `seatEpoch`, and `execute()` gates on `quorum` and on the unanimity bar
+ * here, never on the live config — a seat granted, re-weighted or revoked
+ * after creation, or a quorum changed since, does not move them.
+ */
+export interface GovernanceProposalSnapshot {
+  /** The seat epoch votes are weighed at (`seatAt(voter, seatEpoch)`). */
+  seatEpoch: string;
+  /** The tier's effective quorum: yes-weight on low tier, human yes-weight on high. */
+  quorum: string;
+  /** All seat weight at creation. */
+  totalVotingPower: string;
+  /** Human seat weight at creation: the unanimity fast-path bar. */
+  totalHumanVotingPower: string;
+  /** Whether unanimous human yes skips this proposal's delay. */
+  unanimityFastPath: boolean;
 }
 
 /** Seat classification in GovernanceModule. Agent yes-weight counts for low tier only. */
@@ -78,9 +113,9 @@ export interface GovernanceConfig {
    */
   humanSeatCount?: string;
   /**
-   * Quorum `execute()` actually enforces: the configured value clamped to the
-   * seated weight, so a bootstrap org is never asked for voters that do not
-   * exist. Display these, not the configured values, as the bar to clear.
+   * Quorum a proposal created now would be held to: the configured value
+   * clamped to the seated weight, so a bootstrap org is never asked for voters
+   * that do not exist. An open proposal is held to `snapshot.quorum` instead.
    */
   effectiveQuorumYes?: string;
   effectiveQuorumHumanYes?: string;
@@ -88,6 +123,8 @@ export interface GovernanceConfig {
   votingPeriod?: number;
   /** High-tier delay in seconds after the voting deadline. May be zero. */
   highTierTimelock?: number;
+  /** Low-tier delay in seconds after proposing (`eta = proposedAt + lowTierDelay`). May be zero. */
+  lowTierDelay?: number;
   /** When true, unanimous human yes-weight executes high tier without waiting. */
   unanimityFastPath?: boolean;
 }
@@ -444,6 +481,13 @@ export interface SessionKey {
    * `ratePeriod` seconds. Omitted when the key has no rate limit.
    */
   rate?: { maxProposals: number; ratePeriod: number };
+  /**
+   * Cumulative value ceiling over the key's life (wei, decimal string), enforced by
+   * EscalationRouter on every propose. Omitted when the key has none.
+   */
+  maxTotalValue?: string;
+  /** Value the key has proposed against `maxTotalValue` so far (wei, decimal string). */
+  spentValue?: string;
   /** true when revoked onchain or locally. */
   revoked?: boolean;
   /** Account-level delegation riding this session, when a provider issued one. */

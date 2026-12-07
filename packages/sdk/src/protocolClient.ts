@@ -50,6 +50,8 @@ export type SessionKeyLimits = {
   allowedTarget: Address;
   window?: { start: number; end: number };
   rate?: { maxProposals: number; ratePeriod: number };
+  /** Cumulative value ceiling and what the key has proposed against it; omitted when none. */
+  valueBudget?: { maxTotalValue: bigint; spentValue: bigint };
 };
 
 export type ProtocolResolveResult = WriteRef & {
@@ -74,6 +76,11 @@ export type IssueSessionInput = {
   window?: { start: number; end: number };
   /** Propose rate limit: at most `maxProposals` per `ratePeriod` seconds. */
   rate?: { maxProposals: number; ratePeriod: number };
+  /**
+   * Most value the key may propose over its whole life, escalated or not
+   * (`SessionRegistry.issueScopedTimedBudget`). Omit or 0 for no ceiling.
+   */
+  maxTotalValue?: bigint;
 };
 
 export interface ProtocolClient {
@@ -137,6 +144,11 @@ export interface ProtocolClient {
   revokeSession(sessionId: string): Promise<WriteRef>;
   setIssuer(issuer: Address): Promise<WriteRef>;
   getIssuer(): Promise<Address>;
+  /**
+   * `SessionRegistry.humanRoot`, read now. Governance can rotate it, so the
+   * deploy-time address book's `humanRoot` is not the answer after a rotation.
+   */
+  getSessionRoot(): Promise<Address>;
 
   // ——— EpochStreamer ———
   getCurrentEpoch(asset?: string): Promise<number>;

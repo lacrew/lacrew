@@ -32,6 +32,7 @@ import {
 } from "@lacrew/core";
 import {
   createOnchainClient,
+  OnchainLacrewClient,
   FaucetCooldownError,
   readTokenMetadata,
   type WriteReceipt,
@@ -42,6 +43,7 @@ const MAIN = privateKeyToAccount(
   "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
 );
 
+const SELLER = "0x00000000000000000000000000000000000000a1" as const;
 const WORKER = "0x3333333333333333333333333333333333333333" as const;
 const KEY = "0x4444444444444444444444444444444444444444" as const;
 const TARGET_A = "0x5555555555555555555555555555555555555555" as const;
@@ -252,6 +254,7 @@ describe("issueSession picks the narrowest issuance the inputs allow", () => {
         issue: () => 42n,
         issueScoped: () => 42n,
         issueScopedTimed: () => 42n,
+        issueScopedTimedBudget: () => 42n,
       }),
     });
     const { sessionId } = await client.issueSession(input);
@@ -286,6 +289,17 @@ describe("issueSession picks the narrowest issuance the inputs allow", () => {
     assert.equal(args![6], 3600);
     assert.equal(args![8], 2);
   });
+
+  it("a lifetime value ceiling requires issueScopedTimedBudget", async () => {
+    const { functionName, args } = await issuedFunction({
+      ...base,
+      rate: { maxProposals: 2, ratePeriod: 60 },
+      maxTotalValue: 500n,
+    });
+    assert.equal(functionName, "issueScopedTimedBudget");
+    assert.equal(args![8], 2);
+    assert.equal(args![10], 500n);
+  });
 });
 
 describe("getSessions maps every bound the registry holds", () => {
@@ -307,6 +321,7 @@ describe("getSessions maps every bound the registry holds", () => {
           7200,
         ],
         rateLimits: () => [2, 60, 0n, 0],
+        valueBudgets: () => [500n, 120n],
         allowedTargetsOf: () => [TARGET_A, TARGET_B],
       }),
     });
@@ -323,6 +338,10 @@ describe("getSessions maps every bound the registry holds", () => {
     assert.deepEqual(session!.allowedTargets, [TARGET_A, TARGET_B]);
     assert.deepEqual(session!.window, { start: 3600, end: 7200 });
     assert.deepEqual(session!.rate, { maxProposals: 2, ratePeriod: 60 });
+    // The lifetime ceiling lives in its own mapping too; dropping it would let a
+    // rotation hand the agent an unbounded key.
+    assert.equal(session!.maxTotalValue, "500");
+    assert.equal(session!.spentValue, "120");
     assert.equal(session!.revoked, false);
   });
 
@@ -333,6 +352,7 @@ describe("getSessions maps every bound the registry holds", () => {
         sessionsOf: () => [1n],
         sessions: () => [WORKER, KEY, 1000n, 3n, 1000n, TARGET_A, false, true, 0, 0],
         rateLimits: () => [0, 0, 0n, 0],
+        valueBudgets: () => [0n, 0n],
         allowedTargetsOf: () => [],
       }),
     });
@@ -340,6 +360,7 @@ describe("getSessions maps every bound the registry holds", () => {
     assert.equal(session!.revoked, true);
     assert.equal(session!.window, undefined);
     assert.equal(session!.rate, undefined);
+    assert.equal(session!.maxTotalValue, undefined);
   });
 
   it("judges expiry against the latest block's time, not the local clock, reading it once", async () => {
@@ -367,6 +388,7 @@ describe("getSessions maps every bound the registry holds", () => {
           0,
         ],
         rateLimits: () => [0, 0, 0n, 0],
+        valueBudgets: () => [0n, 0n],
         allowedTargetsOf: () => [],
       }),
     });
@@ -383,11 +405,29 @@ describe("getSessions maps every bound the registry holds", () => {
         sessionsOf: () => [1n],
         sessions: () => [WORKER, KEY, 4102444800n, 3n, 1000n, TARGET_A, false, true, 0, 0],
         rateLimits: () => [0, 0, 0n, 0],
+        valueBudgets: () => [0n, 0n],
         allowedTargetsOf: () => [],
       }),
     });
     const [session] = await client.getSessions(WORKER);
     assert.equal(session!.revoked, true);
+  });
+});
+
+describe("listingId derivation", () => {
+  it("matches MarketplacePayments.listingIdFor(seller, keccak256(catalogId))", () => {
+    // cast keccak $(cast abi-encode "f(address,bytes32)" 0x…a1 $(cast keccak "flow-1"))
+    assert.equal(
+      OnchainLacrewClient.listingId(SELLER, "flow-1"),
+      "0xd9fba80e62de207d803fdda3bec10b0dd0d696334959ee12effbdb0736df2e51",
+    );
+  });
+
+  it("gives two sellers of one catalog id different listings", () => {
+    assert.notEqual(
+      OnchainLacrewClient.listingId(SELLER, "flow-1"),
+      OnchainLacrewClient.listingId(WORKER, "flow-1"),
+    );
   });
 });
 
@@ -402,7 +442,7 @@ describe("purchaseListing price guard", () => {
       }),
     });
     await assert.rejects(
-      () => client.purchaseListing({ catalogId: "flow-1", maxPrice: 50n }),
+      () => client.purchaseListing({ seller: SELLER, catalogId: "flow-1", maxPrice: 50n }),
       /exceeds maxPrice 50/,
     );
     // No approve went out: a guaranteed-revert purchase must not leave a live

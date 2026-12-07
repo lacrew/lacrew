@@ -37,6 +37,7 @@ import {
   type SessionKey,
   type TreasuryBalance,
   type Verdict,
+  defaultHireTier,
 } from "@lacrew/core";
 
 import type {
@@ -94,6 +95,7 @@ const STATE_FROM: Record<number, GovernanceProposalState> = {
   1: "executed",
   2: "vetoed",
   3: "defeated",
+  4: "expired",
 };
 const SEAT_ROLE_FROM: Record<number, GovernanceSeatRole> = { 0: "none", 1: "human", 2: "agent" };
 
@@ -739,6 +741,7 @@ export class SandboxLacrewClient implements ProtocolClient {
           if (!s.exists) continue;
           const expiresAtSec = Number(s.expiresAt);
           const rl = sessionRegistry.rateLimits(ctx, id);
+          const budget = sessionRegistry.valueBudgets(ctx, id);
           const pinned = sessionRegistry.allowedTargetsOf(ctx, id);
           out.push({
             agent: a,
@@ -757,6 +760,12 @@ export class SandboxLacrewClient implements ProtocolClient {
               rl.maxProposals === 0n
                 ? undefined
                 : { maxProposals: Number(rl.maxProposals), ratePeriod: Number(rl.ratePeriod) },
+            ...(budget.maxTotalValue === 0n
+              ? {}
+              : {
+                  maxTotalValue: budget.maxTotalValue.toString(),
+                  spentValue: budget.totalValue.toString(),
+                }),
             revoked: s.revoked || expiresAtSec <= nowSec,
           });
         }
@@ -777,6 +786,7 @@ export class SandboxLacrewClient implements ProtocolClient {
       const id = ctx.world.sessionRegistry.activeKeySession[addr(agent)]?.[addr(key)] ?? 0n;
       const s = sessionRegistry.sessions(ctx, id);
       const rl = sessionRegistry.rateLimits(ctx, id);
+      const budget = sessionRegistry.valueBudgets(ctx, id);
       return {
         ...base,
         window:
@@ -787,6 +797,14 @@ export class SandboxLacrewClient implements ProtocolClient {
           rl.maxProposals === 0n
             ? undefined
             : { maxProposals: Number(rl.maxProposals), ratePeriod: Number(rl.ratePeriod) },
+        ...(budget.maxTotalValue === 0n
+          ? {}
+          : {
+              valueBudget: {
+                maxTotalValue: budget.maxTotalValue,
+                spentValue: budget.totalValue,
+              },
+            }),
       };
     });
   }
@@ -803,8 +821,8 @@ export class SandboxLacrewClient implements ProtocolClient {
     const expiresAt = BigInt(input.expiresAtSec);
     // The same entry point the onchain client picks for the same input.
     const { result, simTxId: id } = this.commit(this.issuerAccount, (ctx) =>
-      input.window || input.rate
-        ? sessionRegistry.issueScopedTimed(
+      input.maxTotalValue
+        ? sessionRegistry.issueScopedTimedBudget(
             ctx,
             input.agent,
             input.key,
@@ -816,9 +834,10 @@ export class SandboxLacrewClient implements ProtocolClient {
             BigInt(input.window?.end ?? 0),
             BigInt(input.rate?.maxProposals ?? 0),
             BigInt(input.rate?.ratePeriod ?? 0),
+            input.maxTotalValue,
           )
-        : targets.length > 1
-          ? sessionRegistry.issueScoped(
+        : input.window || input.rate
+          ? sessionRegistry.issueScopedTimed(
               ctx,
               input.agent,
               input.key,
@@ -826,16 +845,30 @@ export class SandboxLacrewClient implements ProtocolClient {
               input.scopeMask,
               maxValue,
               targets,
+              BigInt(input.window?.start ?? 0),
+              BigInt(input.window?.end ?? 0),
+              BigInt(input.rate?.maxProposals ?? 0),
+              BigInt(input.rate?.ratePeriod ?? 0),
             )
-          : sessionRegistry.issue(
-              ctx,
-              input.agent,
-              input.key,
-              expiresAt,
-              input.scopeMask,
-              maxValue,
-              targets[0] ?? allowedTarget,
-            ),
+          : targets.length > 1
+            ? sessionRegistry.issueScoped(
+                ctx,
+                input.agent,
+                input.key,
+                expiresAt,
+                input.scopeMask,
+                maxValue,
+                targets,
+              )
+            : sessionRegistry.issue(
+                ctx,
+                input.agent,
+                input.key,
+                expiresAt,
+                input.scopeMask,
+                maxValue,
+                targets[0] ?? allowedTarget,
+              ),
     );
     return { sessionId: result.toString(), simTxId: id };
   }
@@ -856,6 +889,10 @@ export class SandboxLacrewClient implements ProtocolClient {
 
   async getIssuer(): Promise<Address> {
     return this.state.world.sessionRegistry.issuer;
+  }
+
+  async getSessionRoot(): Promise<Address> {
+    return this.state.world.sessionRegistry.humanRoot;
   }
 
   // ——— EpochStreamer ———
@@ -886,6 +923,7 @@ export class SandboxLacrewClient implements ProtocolClient {
 
   private readProposal(ctx: Ctx, id: bigint): GovernanceProposal {
     const p = governance.proposals(ctx, id);
+    const snap = governance.proposalSnapshots(ctx, id);
     return {
       id: id.toString(),
       proposer: p.proposer,
@@ -900,6 +938,13 @@ export class SandboxLacrewClient implements ProtocolClient {
       deadline: Number(p.deadline),
       eta: Number(p.eta),
       state: STATE_FROM[p.state] ?? "active",
+      snapshot: {
+        seatEpoch: snap.seatEpoch.toString(),
+        unanimityFastPath: snap.unanimityFastPath,
+        quorum: snap.quorum.toString(),
+        totalVotingPower: snap.totalVotingPower.toString(),
+        totalHumanVotingPower: snap.totalHumanVotingPower.toString(),
+      },
     };
   }
 
@@ -931,6 +976,7 @@ export class SandboxLacrewClient implements ProtocolClient {
         effectiveQuorumHumanYes: governance.effectiveQuorumHumanYes(ctx).toString(),
         votingPeriod: Number(g.votingPeriod),
         highTierTimelock: Number(g.highTierTimelock),
+        lowTierDelay: Number(governance.lowTierDelay(ctx)),
         unanimityFastPath: g.unanimityFastPath,
       };
     });
@@ -1019,7 +1065,7 @@ export class SandboxLacrewClient implements ProtocolClient {
       args: [account, KIND_TO[kind], parent],
     });
     const result = await this.proposeGovernance({
-      tier: input.tier ?? "low",
+      tier: input.tier ?? defaultHireTier(kind),
       target: this.addresses.orgRegistry,
       data,
     });
@@ -1036,7 +1082,7 @@ export class SandboxLacrewClient implements ProtocolClient {
       args: [input.account],
     });
     const result = await this.proposeGovernance({
-      tier: input.tier ?? "low",
+      tier: input.tier ?? "high",
       target: this.addresses.orgRegistry,
       data,
     });
@@ -1054,7 +1100,7 @@ export class SandboxLacrewClient implements ProtocolClient {
       args: [input.account, input.active],
     });
     const result = await this.proposeGovernance({
-      tier: input.tier ?? "low",
+      tier: input.tier ?? "high",
       target: this.addresses.orgRegistry,
       data,
     });
@@ -1072,7 +1118,7 @@ export class SandboxLacrewClient implements ProtocolClient {
       args: [input.account, input.newParent],
     });
     const result = await this.proposeGovernance({
-      tier: input.tier ?? "low",
+      tier: input.tier ?? "high",
       target: this.addresses.orgRegistry,
       data,
     });
@@ -1276,15 +1322,15 @@ export class SandboxLacrewClient implements ProtocolClient {
 
   // ——— What only a chain can do ———
 
-  async quoteListing(_catalogId: string): Promise<never> {
+  async quoteListing(_seller: Address, _catalogId: string): Promise<never> {
     throw new SandboxNeedsChainError("Marketplace payments");
   }
 
-  async getListing(_catalogId: string): Promise<never> {
+  async getListing(_seller: Address, _catalogId: string): Promise<never> {
     throw new SandboxNeedsChainError("Marketplace payments");
   }
 
-  async hasPurchased(_catalogId: string, _buyer: Address): Promise<never> {
+  async hasPurchased(_seller: Address, _catalogId: string, _buyer: Address): Promise<never> {
     throw new SandboxNeedsChainError("Marketplace payments");
   }
 
@@ -1292,11 +1338,19 @@ export class SandboxLacrewClient implements ProtocolClient {
     throw new SandboxNeedsChainError("Marketplace payments");
   }
 
-  async purchaseListing(_input: { catalogId: string; maxPrice?: bigint }): Promise<never> {
+  async purchaseListing(_input: {
+    seller: Address;
+    catalogId: string;
+    maxPrice?: bigint;
+  }): Promise<never> {
     throw new SandboxNeedsChainError("Marketplace payments");
   }
 
-  async proposeMarketplacePurchase(_input: { agent: Address; catalogId: string }): Promise<never> {
+  async proposeMarketplacePurchase(_input: {
+    agent: Address;
+    seller: Address;
+    catalogId: string;
+  }): Promise<never> {
     throw new SandboxNeedsChainError("Marketplace payments");
   }
 

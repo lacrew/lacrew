@@ -3,8 +3,11 @@
  * Mirrors `contracts/src/GovernanceModule.sol`.
  */
 
-import { emit, externalCall } from "./frame.js";
+import { asSender, emit, externalCall } from "./frame.js";
+import * as orgRegistry from "./orgRegistry.js";
+import * as sessionRegistry from "./sessionRegistry.js";
 import {
+  EVM_REVERT,
   SimRevert,
   ZERO_ADDRESS,
   addr,
@@ -20,15 +23,50 @@ const CONTRACT = "GovernanceModule";
 
 /** Enums by ABI value. */
 export const Tier = { Low: 0, High: 1 } as const;
-export const ProposalState = { Active: 0, Executed: 1, Vetoed: 2, Defeated: 3 } as const;
+export const ProposalState = {
+  Active: 0,
+  Executed: 1,
+  Vetoed: 2,
+  Defeated: 3,
+  Expired: 4,
+} as const;
 export const SeatRole = { None: 0, Human: 1, Agent: 2 } as const;
 
 export const MIN_VOTING_PERIOD = 3_600n;
 export const MAX_VOTING_PERIOD = 30n * 86_400n;
 export const MAX_TIMELOCK = 30n * 86_400n;
+/** How long a proposal stays executable once voting has closed and its delay has elapsed. */
+export const EXECUTION_WINDOW = 14n * 86_400n;
 
 /** `bytes4(keccak256("setGovernor(address)"))`. */
 export const SET_GOVERNOR_SELECTOR = "0xc42cf535";
+/** `bytes4(keccak256("setPendingGovernor(address)"))`: naming a successor, always High tier. */
+export const SET_PENDING_GOVERNOR_SELECTOR = "0xf235757f";
+/** `bytes4(keccak256("acceptGovernor()"))`: taking a contract under this module, always High tier. */
+export const ACCEPT_GOVERNOR_SELECTOR = "0xe58bb639";
+
+/** Every step of moving a governed contract's governance: bind, name a successor, accept. */
+function isGovernorTransfer(selector: string): boolean {
+  return (
+    selector === SET_GOVERNOR_SELECTOR ||
+    selector === SET_PENDING_GOVERNOR_SELECTOR ||
+    selector === ACCEPT_GOVERNOR_SELECTOR
+  );
+}
+/** `bytes4(keccak256("rotateRoot(address)"))`. */
+export const ROTATE_ROOT_SELECTOR = "0x611ab368";
+/** `bytes4(keccak256("rotateRoot(address,address[])"))`: the module's own rotation. */
+export const ROTATE_ROOT_ROOTED_SELECTOR = "0x86c505da";
+/** `bytes4(keccak256("setIssuer(address)"))`. */
+export const SET_ISSUER_SELECTOR = "0x55cc4e57";
+/** `bytes4(keccak256("withdraw(address,uint256)"))`: Treasury's outflow, always High tier. */
+export const WITHDRAW_SELECTOR = "0xf3fef3a3";
+/** `bytes4(keccak256("addNode(address,uint8,address)"))`: the one selector seeded as low tier. */
+export const ADD_NODE_SELECTOR = "0x38a08841";
+/** Default minimum age of a low-tier proposal before it may execute. */
+export const DEFAULT_LOW_TIER_DELAY = 86_400n;
+/** `IOrgRegistry.NodeKind.HumanRoot`, as `addNode` ABI-encodes it. */
+const HUMAN_ROOT_KIND = 0n;
 
 export interface ProposalRecord {
   proposer: Address;
@@ -44,6 +82,25 @@ export interface ProposalRecord {
   state: number;
 }
 
+/** What a proposal is decided on, frozen when it is created (`proposalSnapshots(id)`). */
+export interface ProposalSnapshot {
+  /** The seat epoch votes are weighed at (`seatAt`). */
+  seatEpoch: bigint;
+  unanimityFastPath: boolean;
+  /** The tier's effective quorum: yes-weight for Low, human yes-weight for High. */
+  quorum: bigint;
+  totalVotingPower: bigint;
+  /** Human seat weight at `seatEpoch`: the unanimity bar. */
+  totalHumanVotingPower: bigint;
+}
+
+/** A seat's weight and role from `epoch` until its next checkpoint. */
+export interface SeatCheckpoint {
+  epoch: bigint;
+  role: number;
+  power: bigint;
+}
+
 export interface GovernanceState {
   humanRoot: Address;
   nextProposalId: bigint;
@@ -55,8 +112,20 @@ export interface GovernanceState {
    */
   noHumanVotes?: Record<string, bigint>;
   hasVoted: Record<string, Record<Address, boolean>>;
+  /**
+   * Human seats that voted yes, by proposal id, in vote order: what `veto` asks
+   * when the outgoing root tries to veto its own replacement. Optional because a
+   * world saved before it existed has none.
+   */
+  yesHumanVoters?: Record<string, Address[]>;
   votingPower: Record<Address, bigint>;
   seatRole: Record<Address, number>;
+  /** Counts seat changes; each `setSeat` checkpoints the seat under the next epoch. */
+  seatEpoch: bigint;
+  /** Seat history per address, ascending by epoch. */
+  seatCheckpoints: Record<Address, SeatCheckpoint[]>;
+  /** Keyed by proposal id as a decimal string. */
+  proposalSnapshots: Record<string, ProposalSnapshot>;
   totalVotingPower: bigint;
   totalHumanVotingPower: bigint;
   humanSeatCount: bigint;
@@ -65,6 +134,17 @@ export interface GovernanceState {
   votingPeriod: bigint;
   highTierTimelock: bigint;
   unanimityFastPath: boolean;
+  /**
+   * Minimum age of a low-tier proposal before it may execute. Optional because a
+   * world saved before it existed has none: it reads as the default.
+   */
+  lowTierDelay?: bigint;
+  /**
+   * Selectors (lower-case `0x` + 8 hex) a proposal may carry on the low tier.
+   * Optional because a world saved before it existed has none: it reads as the
+   * constructor's seed, `addNode` alone.
+   */
+  lowTierSelector?: Record<string, boolean>;
 }
 
 export function blankGovernance(): GovernanceState {
@@ -74,8 +154,12 @@ export function blankGovernance(): GovernanceState {
     proposals: {},
     noHumanVotes: {},
     hasVoted: {},
+    yesHumanVoters: {},
     votingPower: {},
     seatRole: {},
+    seatEpoch: 0n,
+    seatCheckpoints: {},
+    proposalSnapshots: {},
     totalVotingPower: 0n,
     totalHumanVotingPower: 0n,
     humanSeatCount: 0n,
@@ -84,7 +168,58 @@ export function blankGovernance(): GovernanceState {
     votingPeriod: 3n * 86_400n,
     highTierTimelock: 86_400n,
     unanimityFastPath: true,
+    lowTierDelay: DEFAULT_LOW_TIER_DELAY,
+    lowTierSelector: { [ADD_NODE_SELECTOR]: true },
   };
+}
+
+/**
+ * A world saved before seat snapshots existed has no seat history and no
+ * proposal snapshots. Seed one checkpoint per current seat and snapshot every
+ * stored proposal on the electorate as it stands, so such a world loads and
+ * keeps deciding its proposals on the seats it had when it was saved.
+ */
+export function backfillSeatSnapshots(state: GovernanceState): void {
+  if (state.seatCheckpoints !== undefined && state.proposalSnapshots !== undefined) return;
+  state.seatEpoch ??= 0n;
+  if (state.seatCheckpoints === undefined) {
+    state.seatCheckpoints = {};
+    for (const [voter, power] of Object.entries(state.votingPower) as [Address, bigint][]) {
+      state.seatEpoch += 1n;
+      state.seatCheckpoints[voter] = [
+        { epoch: state.seatEpoch, role: state.seatRole[voter] ?? SeatRole.None, power },
+      ];
+    }
+  }
+  const clamp = (quorum: bigint, available: bigint) =>
+    available > 0n && available < quorum ? available : quorum;
+  state.proposalSnapshots ??= {};
+  for (const [id, p] of Object.entries(state.proposals)) {
+    state.proposalSnapshots[id] ??= {
+      seatEpoch: state.seatEpoch,
+      unanimityFastPath: state.unanimityFastPath,
+      quorum:
+        p.tier === Tier.High
+          ? clamp(state.quorumHumanYes, state.totalHumanVotingPower)
+          : clamp(state.quorumYes, state.totalVotingPower),
+      totalVotingPower: state.totalVotingPower,
+      totalHumanVotingPower: state.totalHumanVotingPower,
+    };
+  }
+}
+
+/** `lowTierDelay()`. */
+export function lowTierDelay(ctx: Ctx): bigint {
+  return ctx.world.governance.lowTierDelay ?? DEFAULT_LOW_TIER_DELAY;
+}
+
+function lowTierSelectors(state: GovernanceState): Record<string, boolean> {
+  return (state.lowTierSelector ??= { [ADD_NODE_SELECTOR]: true });
+}
+
+/** `lowTierSelector(selector)`. */
+export function lowTierSelector(ctx: Ctx, selector: Hex): boolean {
+  return lowTierSelectors(ctx.world.governance)[selector.toLowerCase()] ?? false;
 }
 
 const ZERO_HASH: Hex = `0x${"0".repeat(64)}`;
@@ -119,6 +254,36 @@ export function proposals(ctx: Ctx, proposalId: bigint): ProposalRecord {
 /** `noHumanVotes(id)`. */
 export function noHumanVotes(ctx: Ctx, proposalId: bigint): bigint {
   return ctx.world.governance.noHumanVotes?.[proposalId.toString()] ?? 0n;
+}
+
+/** `proposalSnapshots(id)`: an unset slot reads as the zero struct. */
+export function proposalSnapshots(ctx: Ctx, proposalId: bigint): ProposalSnapshot {
+  return { ...snapshotOf(ctx.world.governance, proposalId) };
+}
+
+function snapshotOf(state: GovernanceState, proposalId: bigint): ProposalSnapshot {
+  return (
+    state.proposalSnapshots[proposalId.toString()] ?? {
+      seatEpoch: 0n,
+      unanimityFastPath: false,
+      quorum: 0n,
+      totalVotingPower: 0n,
+      totalHumanVotingPower: 0n,
+    }
+  );
+}
+
+/**
+ * `seatAt(voter, epoch)`: the seat as of `epoch` (the latest checkpoint at or
+ * before it). An address never seated by then reads as (0, None).
+ */
+export function seatAt(ctx: Ctx, voter_: Address, epoch: bigint): { power: bigint; role: number } {
+  const cps = ctx.world.governance.seatCheckpoints[addr(voter_)] ?? [];
+  for (let i = cps.length - 1; i >= 0; i--) {
+    const cp = cps[i]!;
+    if (cp.epoch <= epoch) return { power: cp.power, role: cp.role };
+  }
+  return { power: 0n, role: SeatRole.None };
 }
 
 export function hasVoted(ctx: Ctx, proposalId: bigint, voter: Address): boolean {
@@ -159,18 +324,11 @@ export function deploy(ctx: Ctx, address: Address, humanRoot_: Address, rootPowe
   ctx.world.addresses.governanceModule = address;
   const state = { ...blankGovernance(), humanRoot };
   ctx.world.governance = state;
-  if (rootPower_ > 0n) {
-    state.votingPower[humanRoot] = rootPower_;
-    state.seatRole[humanRoot] = SeatRole.Human;
-    state.totalVotingPower = rootPower_;
-    state.totalHumanVotingPower = rootPower_;
-    state.humanSeatCount = 1n;
-    emit(ctx, address, CONTRACT, "VotingPowerUpdated", {
-      voter: humanRoot,
-      power: rootPower_,
-      role: SeatRole.Human,
-    });
-  }
+  emit(ctx, address, CONTRACT, "LowTierSelectorUpdated", {
+    selector: ADD_NODE_SELECTOR,
+    allowed: true,
+  });
+  if (rootPower_ > 0n) setSeat(ctx, humanRoot, rootPower_, SeatRole.Human);
 }
 
 export function setVotingPower(ctx: Ctx, voter_: Address, power: bigint, role_: number): void {
@@ -210,6 +368,39 @@ export function removeHuman(ctx: Ctx, human_: Address): void {
   emit(ctx, ctx.world.addresses.governanceModule, CONTRACT, "HumanRemoved", { human });
 }
 
+/**
+ * Rotate the root key here and on each of `rooted`. The old root's Human seat
+ * moves to `newRoot` (or is revoked when `newRoot` already holds one).
+ */
+export function rotateRoot(ctx: Ctx, newRoot_: Address, rooted: Address[]): void {
+  const state = ctx.world.governance;
+  const self = ctx.world.addresses.governanceModule;
+  const newRoot = addr(newRoot_);
+  authorizeSeatAdmin(ctx);
+  if (newRoot === ZERO_ADDRESS) throw new SimRevert("ZeroAddress");
+  const oldRoot = state.humanRoot;
+  const newRole = roleOf(state, newRoot);
+  if (newRole === SeatRole.Agent) throw new SimRevert("RootIsAgentSeat", { account: newRoot });
+  if (roleOf(state, oldRoot) === SeatRole.Human && newRoot !== oldRoot) {
+    const power = powerOf(state, oldRoot);
+    if (newRole === SeatRole.None) setSeat(ctx, newRoot, power, SeatRole.Human);
+    setSeat(ctx, oldRoot, 0n, SeatRole.None);
+  }
+  state.humanRoot = newRoot;
+  emit(ctx, self, CONTRACT, "RootRotated", { oldRoot, newRoot });
+  for (const target_ of rooted) {
+    // A typed call: a revert bubbles. The sandbox holds one OrgRegistry and one
+    // SessionRegistry; any other address has no `rotateRoot` (or no code), which
+    // the EVM answers with an empty revert.
+    const target = addr(target_);
+    const asGov = asSender(ctx, self);
+    if (target === ctx.world.addresses.orgRegistry) orgRegistry.rotateRoot(asGov, newRoot);
+    else if (target === ctx.world.addresses.sessionRegistry) {
+      sessionRegistry.rotateRoot(asGov, newRoot);
+    } else throw new SimRevert(EVM_REVERT);
+  }
+}
+
 /** An executed proposal, or the root while the org has no human seat to consult. */
 function authorizeSeatAdmin(ctx: Ctx): void {
   const state = ctx.world.governance;
@@ -238,6 +429,8 @@ function setSeat(ctx: Ctx, voter: Address, power: bigint, role: number): void {
   }
   state.votingPower[voter] = power;
   state.seatRole[voter] = role;
+  state.seatEpoch += 1n;
+  (state.seatCheckpoints[voter] ??= []).push({ epoch: state.seatEpoch, role, power });
   emit(ctx, ctx.world.addresses.governanceModule, CONTRACT, "VotingPowerUpdated", {
     voter,
     power,
@@ -291,7 +484,35 @@ export function setUnanimityFastPath(ctx: Ctx, enabled: boolean): void {
   });
 }
 
-/** Low-tier quorum actually enforced: never more yes-weight than the seated electorate holds. */
+export function setLowTierDelay(ctx: Ctx, lowTierDelay_: bigint): void {
+  onlyRootOrGovernance(ctx);
+  if (lowTierDelay_ > MAX_TIMELOCK) {
+    throw new SimRevert("InvalidLowTierDelay", { lowTierDelay: lowTierDelay_ });
+  }
+  ctx.world.governance.lowTierDelay = lowTierDelay_;
+  emit(ctx, ctx.world.addresses.governanceModule, CONTRACT, "LowTierDelayUpdated", {
+    lowTierDelay: lowTierDelay_,
+  });
+}
+
+/** Allow or refuse a selector on the low tier. A governor transfer can never be allowed. */
+export function setLowTierSelector(ctx: Ctx, selector_: Hex, allowed: boolean): void {
+  onlyRootOrGovernance(ctx);
+  const selector = selector_.toLowerCase();
+  if (allowed && isGovernorTransfer(selector)) {
+    throw new SimRevert("GovernorTransferNotHighTier");
+  }
+  lowTierSelectors(ctx.world.governance)[selector] = allowed;
+  emit(ctx, ctx.world.addresses.governanceModule, CONTRACT, "LowTierSelectorUpdated", {
+    selector,
+    allowed,
+  });
+}
+
+/**
+ * Low-tier quorum a proposal created now would be held to: never more yes-weight
+ * than the seated electorate holds. An open proposal gates on its snapshot.
+ */
 export function effectiveQuorumYes(ctx: Ctx): bigint {
   const state = ctx.world.governance;
   const available = state.totalVotingPower;
@@ -299,7 +520,7 @@ export function effectiveQuorumYes(ctx: Ctx): bigint {
   return state.quorumYes;
 }
 
-/** High-tier human quorum actually enforced, capped at seated human weight. */
+/** High-tier human quorum a proposal created now would be held to, capped at seated human weight. */
 export function effectiveQuorumHumanYes(ctx: Ctx): bigint {
   const state = ctx.world.governance;
   const available = state.totalHumanVotingPower;
@@ -311,15 +532,20 @@ export function propose(ctx: Ctx, tier: number, target_: Address, data: Hex): bi
   const state = ctx.world.governance;
   const self = ctx.world.addresses.governanceModule;
   const target = addr(target_);
+  if (powerOf(state, ctx.sender) === 0n && !rootMayAct(ctx)) {
+    throw new SimRevert("NoVotingPower", { voter: ctx.sender });
+  }
   if (target === ZERO_ADDRESS) throw new SimRevert("ZeroAddress");
   if (target === self && tier !== Tier.High) throw new SimRevert("SelfTargetNotHighTier");
-  if (
-    tier !== Tier.High &&
-    byteLength(data) >= 4 &&
-    data.slice(0, 10).toLowerCase() === SET_GOVERNOR_SELECTOR
-  ) {
-    throw new SimRevert("GovernorTransferNotHighTier");
+  if (tier !== Tier.High && byteLength(data) >= 4) {
+    const selector = data.slice(0, 10).toLowerCase();
+    if (isGovernorTransfer(selector)) throw new SimRevert("GovernorTransferNotHighTier");
+    if (selector === ROTATE_ROOT_SELECTOR || selector === SET_ISSUER_SELECTOR) {
+      throw new SimRevert("RootAuthorityNotHighTier");
+    }
+    if (selector === WITHDRAW_SELECTOR) throw new SimRevert("WithdrawNotHighTier");
   }
+  if (tier !== Tier.High) requireLowTierAction(ctx, target, data);
   const proposalId = state.nextProposalId++;
   const actionHash = ctx.env.actionHash(target, data);
   const deadline = ctx.now + state.votingPeriod;
@@ -333,8 +559,15 @@ export function propose(ctx: Ctx, tier: number, target_: Address, data: Hex): bi
     noVotes: 0n,
     yesHumanVotes: 0n,
     deadline,
-    eta: tier === Tier.High ? deadline + state.highTierTimelock : 0n,
+    eta: tier === Tier.High ? deadline + state.highTierTimelock : ctx.now + lowTierDelay(ctx),
     state: ProposalState.Active,
+  };
+  state.proposalSnapshots[proposalId.toString()] = {
+    seatEpoch: state.seatEpoch,
+    unanimityFastPath: state.unanimityFastPath,
+    quorum: tier === Tier.High ? effectiveQuorumHumanYes(ctx) : effectiveQuorumYes(ctx),
+    totalVotingPower: state.totalVotingPower,
+    totalHumanVotingPower: state.totalHumanVotingPower,
   };
   emit(ctx, self, CONTRACT, "ProposalCreated", {
     proposalId,
@@ -344,6 +577,29 @@ export function propose(ctx: Ctx, tier: number, target_: Address, data: Hex): bi
     actionHash,
   });
   return proposalId;
+}
+
+/**
+ * What may ride the low tier: never this module, never a governor transfer, and
+ * otherwise only an allow-listed selector. A hire may not seat a `HumanRoot` node.
+ */
+function requireLowTierAction(ctx: Ctx, target: Address, data: Hex): void {
+  if (target === ctx.world.addresses.governanceModule) {
+    throw new SimRevert("SelfTargetNotHighTier");
+  }
+  const zero = "0x00000000";
+  if (byteLength(data) < 4) throw new SimRevert("ActionNotLowTier", { selector: zero });
+  const selector = data.slice(0, 10).toLowerCase();
+  if (isGovernorTransfer(selector)) throw new SimRevert("GovernorTransferNotHighTier");
+  if (!lowTierSelector(ctx, selector as Hex)) {
+    throw new SimRevert("ActionNotLowTier", { selector });
+  }
+  if (
+    selector === ADD_NODE_SELECTOR &&
+    (byteLength(data) < 100 || BigInt(`0x${data.slice(2 + 72, 2 + 136)}`) === HUMAN_ROOT_KIND)
+  ) {
+    throw new SimRevert("ActionNotLowTier", { selector });
+  }
 }
 
 export function vote(ctx: Ctx, proposalId: bigint, support: boolean): void {
@@ -356,18 +612,26 @@ export function vote(ctx: Ctx, proposalId: bigint, support: boolean): void {
     throw new SimRevert("AlreadyVoted", { proposalId, voter: ctx.sender });
   }
 
-  const weight = powerOf(state, ctx.sender);
-  if (weight === 0n) throw new SimRevert("NoVotingPower", { voter: ctx.sender });
+  // Weighed at the proposal's snapshot: a seat granted since cannot vote, one
+  // re-weighted or revoked since votes with its snapshot weight and role.
+  const { power: weight, role } = seatAt(ctx, ctx.sender, snapshotOf(state, proposalId).seatEpoch);
+  if (weight === 0n) {
+    if (powerOf(state, ctx.sender) > 0n) {
+      throw new SimRevert("NotSeatedAtProposal", { proposalId, voter: ctx.sender });
+    }
+    throw new SimRevert("NoVotingPower", { voter: ctx.sender });
+  }
 
   (state.hasVoted[proposalId.toString()] ??= {})[ctx.sender] = true;
   if (support) {
     p.yesVotes = checkedAdd(p.yesVotes, weight);
-    if (roleOf(state, ctx.sender) === SeatRole.Human) {
+    if (role === SeatRole.Human) {
       p.yesHumanVotes = checkedAdd(p.yesHumanVotes, weight);
+      ((state.yesHumanVoters ??= {})[proposalId.toString()] ??= []).push(ctx.sender);
     }
   } else {
     p.noVotes = checkedAdd(p.noVotes, weight);
-    if (roleOf(state, ctx.sender) === SeatRole.Human) {
+    if (role === SeatRole.Human) {
       const tally = (state.noHumanVotes ??= {});
       const key = proposalId.toString();
       tally[key] = checkedAdd(tally[key] ?? 0n, weight);
@@ -389,11 +653,39 @@ export function veto(ctx: Ctx, proposalId: bigint): void {
   const p = state.proposals[proposalId.toString()];
   if (!p || p.target === ZERO_ADDRESS) throw new SimRevert("ProposalNotFound", { proposalId });
   if (p.state !== ProposalState.Active) throw new SimRevert("ProposalNotActive", { proposalId });
+  if (
+    ctx.sender === state.humanRoot &&
+    rotatesRootAway(state, p) &&
+    otherHumanVotedYes(state, proposalId)
+  ) {
+    throw new SimRevert("OutgoingRootVetoIgnored", { proposalId });
+  }
   p.state = ProposalState.Vetoed;
   emit(ctx, ctx.world.addresses.governanceModule, CONTRACT, "ProposalVetoed", {
     proposalId,
     vetoer: ctx.sender,
   });
+}
+
+/** True when the proposal calls `rotateRoot` naming a root other than the current one. */
+function rotatesRootAway(state: GovernanceState, p: ProposalRecord): boolean {
+  // A 4-byte selector plus one address word.
+  if (byteLength(p.data) < 36) return false;
+  const selector = p.data.slice(0, 10).toLowerCase();
+  if (selector !== ROTATE_ROOT_SELECTOR && selector !== ROTATE_ROOT_ROOTED_SELECTOR) return false;
+  // The word's low 20 bytes: the contract truncates it to an address.
+  return addr(`0x${p.data.slice(2 + 8 + 24, 2 + 8 + 64)}`) !== state.humanRoot;
+}
+
+/**
+ * Whether a current Human seat other than the root has voted yes. A voter
+ * unseated since still sits in the list, so the seat is read at veto time.
+ */
+function otherHumanVotedYes(state: GovernanceState, proposalId: bigint): boolean {
+  const voters = state.yesHumanVoters?.[proposalId.toString()] ?? [];
+  return voters.some(
+    (v) => v !== state.humanRoot && roleOf(state, v) === SeatRole.Human && powerOf(state, v) > 0n,
+  );
 }
 
 export function execute(ctx: Ctx, proposalId: bigint): void {
@@ -402,21 +694,27 @@ export function execute(ctx: Ctx, proposalId: bigint): void {
   const p = proposalRef(state, proposalId);
   if (p.state !== ProposalState.Active) throw new SimRevert("ProposalNotActive", { proposalId });
 
-  if (p.tier === Tier.High) {
-    if (p.yesHumanVotes < effectiveQuorumHumanYes(ctx)) {
-      throw new SimRevert("QuorumNotMet", { proposalId });
-    }
-    if (ctx.now < p.eta && !unanimousHumanYes(state, p)) {
-      throw new SimRevert("TimelockNotElapsed", { proposalId, eta: p.eta });
-    }
-  } else if (p.yesVotes < effectiveQuorumYes(ctx)) {
-    throw new SimRevert("QuorumNotMet", { proposalId });
+  // A stale yes-majority cannot be cashed in: past the window the proposal closes, no revert.
+  const executableUntil = (p.eta > p.deadline ? p.eta : p.deadline) + EXECUTION_WINDOW;
+  if (ctx.now > executableUntil) {
+    p.state = ProposalState.Expired;
+    emit(ctx, self, CONTRACT, "ProposalExpired", { proposalId });
+    return;
   }
 
-  // Each tier is defeated by the electorate that can pass it: human seats alone on high tier.
-  const outvoted =
-    p.tier === Tier.High ? noHumanVotes(ctx, proposalId) > p.yesHumanVotes : p.noVotes > p.yesVotes;
-  if (ctx.now > p.deadline && outvoted) {
+  const snap = snapshotOf(state, proposalId);
+  const high = p.tier === Tier.High;
+  if ((high ? p.yesHumanVotes : p.yesVotes) < snap.quorum) {
+    throw new SimRevert("QuorumNotMet", { proposalId });
+  }
+  if (ctx.now < p.eta && !unanimousHumanYes(snap, p)) {
+    throw new SimRevert("TimelockNotElapsed", { proposalId, eta: p.eta });
+  }
+
+  // Each tier is carried by the electorate that can pass it: human seats alone on high tier.
+  const carried = high ? p.yesHumanVotes > noHumanVotes(ctx, proposalId) : p.yesVotes > p.noVotes;
+  if (!carried) {
+    if (ctx.now <= p.deadline) throw new SimRevert("Outvoted", { proposalId });
     p.state = ProposalState.Defeated;
     emit(ctx, self, CONTRACT, "ProposalDefeated", { proposalId });
     return;
@@ -429,11 +727,14 @@ export function execute(ctx: Ctx, proposalId: bigint): void {
   emit(ctx, self, CONTRACT, "ProposalExecuted", { proposalId });
 }
 
-/** The timelock shields humans who have not voted; unanimity means none remain. */
-function unanimousHumanYes(state: GovernanceState, p: ProposalRecord): boolean {
+/**
+ * The delay shields humans who have not voted; unanimity means none remain.
+ * The bar is the human weight seated when the proposal was created.
+ */
+function unanimousHumanYes(snap: ProposalSnapshot, p: ProposalRecord): boolean {
   return (
-    state.unanimityFastPath &&
-    state.totalHumanVotingPower > 0n &&
-    p.yesHumanVotes >= state.totalHumanVotingPower
+    snap.unanimityFastPath &&
+    snap.totalHumanVotingPower > 0n &&
+    p.yesHumanVotes >= snap.totalHumanVotingPower
   );
 }

@@ -1,4 +1,4 @@
-# Local Postgres for @lacrew/db + pg-boss (Neon-compatible DATABASE_URL).
+# Local Postgres for @lacrew/db + pg-boss (any Postgres DATABASE_URL).
 # Redis is not required for Phase 0–1.
 services:
   postgres:

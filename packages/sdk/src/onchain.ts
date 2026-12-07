@@ -8,6 +8,7 @@ import {
   ContractFunctionRevertedError,
   createPublicClient,
   createWalletClient,
+  encodeAbiParameters,
   encodeFunctionData,
   erc20Abi,
   keccak256,
@@ -67,6 +68,7 @@ import {
   type ProtocolEvent,
   type SessionKey,
   type Verdict,
+  defaultHireTier,
 } from "@lacrew/core";
 import { resolveWorkspacePath } from "@lacrew/core/node";
 import type { ProtocolClient, SessionKeyLimits } from "./protocolClient.js";
@@ -92,6 +94,7 @@ const STATE_FROM: Record<number, GovernanceProposalState> = {
   1: "executed",
   2: "vetoed",
   3: "defeated",
+  4: "expired",
 };
 
 /** SeatRole enum order in GovernanceModule: None, Human, Agent. */
@@ -1390,6 +1393,12 @@ export class OnchainLacrewClient implements ProtocolClient {
           args: [id],
         })) as readonly [number, number, bigint, number];
         const maxProposals = rl[0];
+        const budget = (await this.publicClient.readContract({
+          address: addr,
+          abi: sessionRegistryAbi,
+          functionName: "valueBudgets",
+          args: [id],
+        })) as readonly [bigint, bigint];
         // `allowedTarget` in the struct is only the first pinned target, so a
         // multi-target key read through it alone looks narrower than it is —
         // and a rotation built from that reading would make it so.
@@ -1412,6 +1421,10 @@ export class OnchainLacrewClient implements ProtocolClient {
           window: windowEnd === 0 ? undefined : { start: windowStart, end: windowEnd },
           // A zero cap means no rate limit; otherwise report maxProposals / ratePeriod.
           rate: maxProposals === 0 ? undefined : { maxProposals, ratePeriod: rl[1] },
+          // A zero ceiling means none; otherwise report it and what the key used.
+          ...(budget[0] === 0n
+            ? {}
+            : { maxTotalValue: budget[0].toString(), spentValue: budget[1].toString() }),
           revoked: revoked || expiresAtSec <= nowSec,
         });
       }
@@ -1452,6 +1465,12 @@ export class OnchainLacrewClient implements ProtocolClient {
       functionName: "rateLimits",
       args: [id],
     })) as readonly unknown[];
+    const budget = (await this.publicClient.readContract({
+      address: registry,
+      abi: sessionRegistryAbi,
+      functionName: "valueBudgets",
+      args: [id],
+    })) as readonly [bigint, bigint];
     const windowStart = Number(session[8]);
     const windowEnd = Number(session[9]);
     const maxProposals = Number(rl[0]);
@@ -1462,6 +1481,9 @@ export class OnchainLacrewClient implements ProtocolClient {
       allowedTarget,
       window: windowEnd === 0 ? undefined : { start: windowStart, end: windowEnd },
       rate: maxProposals === 0 ? undefined : { maxProposals, ratePeriod },
+      ...(budget[0] === 0n
+        ? {}
+        : { valueBudget: { maxTotalValue: budget[0], spentValue: budget[1] } }),
     };
   }
 
@@ -1480,12 +1502,27 @@ export class OnchainLacrewClient implements ProtocolClient {
   }
 
   /** Catalog ids are strings off-chain; onchain they are their keccak hash. */
-  static listingId(catalogId: string): `0x${string}` {
+  static catalogHash(catalogId: string): `0x${string}` {
     return keccak256(toBytes(catalogId));
+  }
+
+  /**
+   * The onchain id of `seller`'s listing of `catalogId`:
+   * `keccak256(abi.encode(seller, catalogHash))`, as `MarketplacePayments.listingIdFor`.
+   * The seller is part of the id, so two sellers of one catalog id never collide.
+   */
+  static listingId(seller: `0x${string}`, catalogId: string): `0x${string}` {
+    return keccak256(
+      encodeAbiParameters(
+        [{ type: "address" }, { type: "bytes32" }],
+        [seller, OnchainLacrewClient.catalogHash(catalogId)],
+      ),
+    );
   }
 
   /** Price and split for a listing, at the fee currently in force. */
   async quoteListing(
+    seller: `0x${string}`,
     catalogId: string,
   ): Promise<{ gross: bigint; fee: bigint; net: bigint; feeBps: number }> {
     const address = this.requireMarketplace();
@@ -1494,7 +1531,7 @@ export class OnchainLacrewClient implements ProtocolClient {
         address,
         abi: marketplacePaymentsAbi,
         functionName: "quote",
-        args: [OnchainLacrewClient.listingId(catalogId)],
+        args: [OnchainLacrewClient.listingId(seller, catalogId)],
       }) as Promise<readonly [bigint, bigint, bigint]>,
       this.publicClient.readContract({
         address,
@@ -1506,41 +1543,46 @@ export class OnchainLacrewClient implements ProtocolClient {
   }
 
   async getListing(
+    seller: `0x${string}`,
     catalogId: string,
   ): Promise<{ seller: `0x${string}`; price: bigint; active: boolean } | undefined> {
     const result = (await this.publicClient.readContract({
       address: this.requireMarketplace(),
       abi: marketplacePaymentsAbi,
       functionName: "listings",
-      args: [OnchainLacrewClient.listingId(catalogId)],
+      args: [OnchainLacrewClient.listingId(seller, catalogId)],
     })) as readonly [`0x${string}`, bigint, boolean];
-    const [seller, price, active] = result;
-    if (seller === zeroAddress) return undefined;
-    return { seller, price, active };
+    const [owner, price, active] = result;
+    if (owner === zeroAddress) return undefined;
+    return { seller: owner, price, active };
   }
 
   /** True once `buyer` holds a receipt for `catalogId`. */
-  async hasPurchased(catalogId: string, buyer: `0x${string}`): Promise<boolean> {
+  async hasPurchased(
+    seller: `0x${string}`,
+    catalogId: string,
+    buyer: `0x${string}`,
+  ): Promise<boolean> {
     return (await this.publicClient.readContract({
       address: this.requireMarketplace(),
       abi: marketplacePaymentsAbi,
       functionName: "hasPurchased",
-      args: [OnchainLacrewClient.listingId(catalogId), buyer],
+      args: [OnchainLacrewClient.listingId(seller, catalogId), buyer],
     })) as boolean;
   }
 
-  /** List (or reprice) a listing the calling wallet sells. */
+  /** List (or reprice) the calling wallet's listing of `catalogId`. The id is derived from the wallet address, so no other wallet can take it. */
   async registerListing(input: {
     catalogId: string;
     price: bigint;
   }): Promise<{ txHash: `0x${string}`; listingId: `0x${string}` }> {
     const wallet = this.requireWallet();
-    const listingId = OnchainLacrewClient.listingId(input.catalogId);
+    const listingId = OnchainLacrewClient.listingId(wallet.account!.address, input.catalogId);
     const hash = await wallet.writeContract({
       address: this.requireMarketplace(),
       abi: marketplacePaymentsAbi,
       functionName: "registerListing",
-      args: [listingId, input.price],
+      args: [OnchainLacrewClient.catalogHash(input.catalogId), input.price],
       account: wallet.account!,
       chain: wallet.chain,
     });
@@ -1556,13 +1598,14 @@ export class OnchainLacrewClient implements ProtocolClient {
    * quote and the send makes the purchase revert rather than overcharge.
    */
   async purchaseListing(input: {
+    seller: `0x${string}`;
     catalogId: string;
     maxPrice?: bigint;
   }): Promise<{ txHash: `0x${string}`; gross: bigint; fee: bigint; net: bigint }> {
     const wallet = this.requireWallet();
     const market = this.requireMarketplace();
     const buyer = wallet.account!.address;
-    const { gross, fee, net } = await this.quoteListing(input.catalogId);
+    const { gross, fee, net } = await this.quoteListing(input.seller, input.catalogId);
     const maxPrice = input.maxPrice ?? gross;
     // Refuse before touching the token: at the current price the purchase is
     // certain to revert, and the approve that precedes it would still land —
@@ -1603,7 +1646,7 @@ export class OnchainLacrewClient implements ProtocolClient {
       address: market,
       abi: marketplacePaymentsAbi,
       functionName: "purchase",
-      args: [OnchainLacrewClient.listingId(input.catalogId), maxPrice],
+      args: [OnchainLacrewClient.listingId(input.seller, input.catalogId), maxPrice],
       account: wallet.account!,
       chain: wallet.chain,
     });
@@ -1621,12 +1664,18 @@ export class OnchainLacrewClient implements ProtocolClient {
    * contract must be whitelisted and set as the settlement router (DeployMockOrg
    * does both).
    *
+   * The intent pays the quoted gross, and settlement requires that payment to
+   * equal the listing price when the purchase executes. A seller repricing
+   * before an escalated purchase is approved makes it fail rather than settle.
+   *
    * Returns the router's verdict — `escalate` means a human still has to approve
    * before the seller is paid, so callers must not report a purchase as complete
    * on anything but `allow`.
    */
   async proposeMarketplacePurchase(input: {
     agent: `0x${string}`;
+    /** The listing's seller: a catalog id alone names no listing. */
+    seller: `0x${string}`;
     catalogId: string;
     /** Who receives the entitlement. Defaults to the paying agent. */
     buyer?: `0x${string}`;
@@ -1641,12 +1690,16 @@ export class OnchainLacrewClient implements ProtocolClient {
     net: bigint;
   }> {
     const market = this.requireMarketplace();
-    const { gross, fee, net } = await this.quoteListing(input.catalogId);
+    const { gross, fee, net } = await this.quoteListing(input.seller, input.catalogId);
     const buyer = input.buyer ?? input.agent;
     const data = encodeFunctionData({
       abi: marketplacePaymentsAbi,
       functionName: "purchaseFor",
-      args: [OnchainLacrewClient.listingId(input.catalogId), buyer, input.maxPrice ?? gross],
+      args: [
+        OnchainLacrewClient.listingId(input.seller, input.catalogId),
+        buyer,
+        input.maxPrice ?? gross,
+      ],
     });
     const result = await this.proposeIntent({
       agent: input.agent,
@@ -1900,6 +1953,11 @@ export class OnchainLacrewClient implements ProtocolClient {
      * enforced by EscalationRouter. Omit for an unlimited key.
      */
     rate?: { maxProposals: number; ratePeriod: number };
+    /**
+     * Most value the key may propose over its whole life, escalated or not,
+     * enforced by EscalationRouter. Omit or 0 for no ceiling.
+     */
+    maxTotalValue?: bigint;
   }): Promise<{ sessionId: string; txHash: `0x${string}` }> {
     const addr = this.requireSessionRegistry();
     const wallet = this.requireIssuerWallet();
@@ -1911,10 +1969,11 @@ export class OnchainLacrewClient implements ProtocolClient {
         : allowedTarget === zeroAddress
           ? []
           : [allowedTarget];
-    // A key with a window or rate limit needs issueScopedTimed. More than one
-    // pinned target has no `issue` form — `issueScoped` is the only way to pin
-    // them all, and dropping to the first would be a silent narrowing. A plain
-    // key keeps the simpler `issue` path.
+    // A key with a value ceiling needs issueScopedTimedBudget, and one with a
+    // window or rate limit issueScopedTimed. More than one pinned target has no
+    // `issue` form — `issueScoped` is the only way to pin them all, and dropping
+    // to the first would be a silent narrowing. A plain key keeps the simpler
+    // `issue` path.
     const base = [
       input.agent,
       input.key,
@@ -1922,20 +1981,27 @@ export class OnchainLacrewClient implements ProtocolClient {
       input.scopeMask,
       maxValue,
     ] as const;
-    const simulated =
-      input.window || input.rate
+    const timed = [
+      targets,
+      input.window?.start ?? 0,
+      input.window?.end ?? 0,
+      input.rate?.maxProposals ?? 0,
+      input.rate?.ratePeriod ?? 0,
+    ] as const;
+    const simulated = input.maxTotalValue
+      ? await this.publicClient.simulateContract({
+          address: addr,
+          abi: sessionRegistryAbi,
+          functionName: "issueScopedTimedBudget",
+          args: [...base, ...timed, input.maxTotalValue],
+          account: wallet.account!,
+        })
+      : input.window || input.rate
         ? await this.publicClient.simulateContract({
             address: addr,
             abi: sessionRegistryAbi,
             functionName: "issueScopedTimed",
-            args: [
-              ...base,
-              targets,
-              input.window?.start ?? 0,
-              input.window?.end ?? 0,
-              input.rate?.maxProposals ?? 0,
-              input.rate?.ratePeriod ?? 0,
-            ],
+            args: [...base, ...timed],
             account: wallet.account!,
           })
         : targets.length > 1
@@ -2000,6 +2066,16 @@ export class OnchainLacrewClient implements ProtocolClient {
       address: addr,
       abi: sessionRegistryAbi,
       functionName: "issuer",
+    })) as `0x${string}`;
+  }
+
+  /** Current `SessionRegistry.humanRoot` (governance can rotate it). */
+  async getSessionRoot(): Promise<`0x${string}`> {
+    const addr = this.requireSessionRegistry();
+    return (await this.publicClient.readContract({
+      address: addr,
+      abi: sessionRegistryAbi,
+      functionName: "humanRoot",
     })) as `0x${string}`;
   }
 
@@ -2080,7 +2156,8 @@ export class OnchainLacrewClient implements ProtocolClient {
   }
 
   /**
-   * Propose hiring a node via OrgRegistry.addNode (low tier by default).
+   * Propose hiring a node via OrgRegistry.addNode. Low tier by default for an agent
+   * seat; a `human_root` node is always high tier, as the module requires.
    * Generates a deterministic demo address from `label` when `account` omitted.
    */
   async proposeHire(input: {
@@ -2105,14 +2182,17 @@ export class OnchainLacrewClient implements ProtocolClient {
       args: [account, NODE_KIND_MAP[kind], parent],
     });
     const result = await this.proposeGovernance({
-      tier: input.tier ?? "low",
+      tier: input.tier ?? defaultHireTier(kind),
       target: this.addresses.orgRegistry,
       data,
     });
     return { ...result, account };
   }
 
-  /** Propose firing a node via OrgRegistry.removeNode (children rewire to parent). */
+  /**
+   * Propose firing a node via OrgRegistry.removeNode (children rewire to parent).
+   * High tier: the module carries no org change but an agent hire on the low tier.
+   */
   async proposeFire(input: {
     account: `0x${string}`;
     tier?: GovernanceTier;
@@ -2123,7 +2203,7 @@ export class OnchainLacrewClient implements ProtocolClient {
       args: [input.account],
     });
     const result = await this.proposeGovernance({
-      tier: input.tier ?? "low",
+      tier: input.tier ?? "high",
       target: this.addresses.orgRegistry,
       data,
     });
@@ -2163,7 +2243,7 @@ export class OnchainLacrewClient implements ProtocolClient {
       args: [input.account, input.active],
     });
     const result = await this.proposeGovernance({
-      tier: input.tier ?? "low",
+      tier: input.tier ?? "high",
       target: this.addresses.orgRegistry,
       data,
     });
@@ -2182,7 +2262,7 @@ export class OnchainLacrewClient implements ProtocolClient {
       args: [input.account, input.newParent],
     });
     const result = await this.proposeGovernance({
-      tier: input.tier ?? "low",
+      tier: input.tier ?? "high",
       target: this.addresses.orgRegistry,
       data,
     });
@@ -2623,6 +2703,7 @@ export class OnchainLacrewClient implements ProtocolClient {
         | "effectiveQuorumHumanYes"
         | "votingPeriod"
         | "highTierTimelock"
+        | "lowTierDelay"
         | "unanimityFastPath",
     ) =>
       this.publicClient.readContract({
@@ -2641,6 +2722,7 @@ export class OnchainLacrewClient implements ProtocolClient {
       effectiveQuorumHumanYes,
       votingPeriod,
       highTierTimelock,
+      lowTierDelay,
       unanimityFastPath,
     ] = await Promise.all([
       read<bigint>("quorumYes"),
@@ -2653,6 +2735,7 @@ export class OnchainLacrewClient implements ProtocolClient {
       read<bigint>("effectiveQuorumHumanYes"),
       read<bigint>("votingPeriod"),
       read<bigint>("highTierTimelock"),
+      read<bigint>("lowTierDelay"),
       read<boolean>("unanimityFastPath"),
     ]);
     return {
@@ -2666,6 +2749,7 @@ export class OnchainLacrewClient implements ProtocolClient {
       effectiveQuorumHumanYes: effectiveQuorumHumanYes.toString(),
       votingPeriod: Number(votingPeriod),
       highTierTimelock: Number(highTierTimelock),
+      lowTierDelay: Number(lowTierDelay),
       unanimityFastPath,
     };
   }
@@ -2745,8 +2829,9 @@ export class OnchainLacrewClient implements ProtocolClient {
   }
 
   private async readProposal(id: bigint): Promise<GovernanceProposal> {
-    // The human no-tally lives in its own mapping, beside the proposal struct.
-    const [rawRow, noHumanVotes] = await Promise.all([
+    // The human no-tally and the creation snapshot live in their own mappings,
+    // beside the proposal struct.
+    const [rawRow, noHumanVotes, rawSnapshot] = await Promise.all([
       this.publicClient.readContract({
         address: this.addresses.governanceModule,
         abi: governanceModuleAbi,
@@ -2759,7 +2844,14 @@ export class OnchainLacrewClient implements ProtocolClient {
         functionName: "noHumanVotes",
         args: [id],
       }),
+      this.publicClient.readContract({
+        address: this.addresses.governanceModule,
+        abi: governanceModuleAbi,
+        functionName: "proposalSnapshots",
+        args: [id],
+      }),
     ]);
+    const snap = rawSnapshot as readonly [bigint, boolean, bigint, bigint, bigint];
     const row = rawRow as readonly [
       `0x${string}`,
       number,
@@ -2787,6 +2879,13 @@ export class OnchainLacrewClient implements ProtocolClient {
       deadline: Number(row[8]),
       eta: Number(row[9]),
       state: STATE_FROM[row[10]] ?? "active",
+      snapshot: {
+        seatEpoch: snap[0].toString(),
+        unanimityFastPath: snap[1],
+        quorum: snap[2].toString(),
+        totalVotingPower: snap[3].toString(),
+        totalHumanVotingPower: snap[4].toString(),
+      },
     };
   }
 

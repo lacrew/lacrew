@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {MarketplacePayments} from "../src/MarketplacePayments.sol";
 import {MockUSDC} from "../src/mocks/MockUSDC.sol";
 import {FeeOnTransferToken} from "./utils/SettlementFixtures.sol";
+import {MockSettlementRouter} from "./mocks/MockSettlementRouter.sol";
 
 contract MarketplacePaymentsTest is Test {
     MockUSDC internal usdc;
@@ -18,18 +19,21 @@ contract MarketplacePaymentsTest is Test {
 
     uint256 internal constant ONE = 1e6;
     uint16 internal constant FEE_BPS = 2000; // 20%
-    bytes32 internal constant LISTING = keccak256("agent-payroll-manager");
+    bytes32 internal constant CATALOG = keccak256("agent-payroll-manager");
+    /// @dev Derived from (seller, CATALOG); set in setUp.
+    bytes32 internal LISTING;
 
     function setUp() public {
         usdc = new MockUSDC();
         market = new MarketplacePayments(address(usdc), platform, governor, FEE_BPS);
+        LISTING = market.listingIdFor(seller, CATALOG);
 
         usdc.mint(buyer, 10_000 * ONE);
         vm.prank(buyer);
         usdc.approve(address(market), type(uint256).max);
 
         vm.prank(seller);
-        market.registerListing(LISTING, 100 * ONE);
+        market.registerListing(CATALOG, 100 * ONE);
     }
 
     // ——— The 20% split ———
@@ -105,9 +109,10 @@ contract MarketplacePaymentsTest is Test {
     }
 
     function test_freeListingRecordsEntitlementWithoutTransfer() public {
-        bytes32 free = keccak256("free-flow");
+        bytes32 freeCat = keccak256("free-flow");
+        bytes32 free = market.listingIdFor(seller, freeCat);
         vm.prank(seller);
-        market.registerListing(free, 0);
+        market.registerListing(freeCat, 0);
 
         vm.prank(buyer);
         market.purchase(free, 0);
@@ -122,7 +127,7 @@ contract MarketplacePaymentsTest is Test {
     /// A seller raising the price must not be able to collect more than the buyer agreed to.
     function test_revertsWhenPriceRaisedAboveBuyerMax() public {
         vm.prank(seller);
-        market.registerListing(LISTING, 500 * ONE);
+        market.registerListing(CATALOG, 500 * ONE);
 
         vm.prank(buyer);
         vm.expectRevert(
@@ -135,7 +140,7 @@ contract MarketplacePaymentsTest is Test {
 
     function test_priceDropBelowMaxChargesTheLowerPrice() public {
         vm.prank(seller);
-        market.registerListing(LISTING, 40 * ONE);
+        market.registerListing(CATALOG, 40 * ONE);
 
         vm.prank(buyer);
         market.purchase(LISTING, 100 * ONE);
@@ -146,18 +151,56 @@ contract MarketplacePaymentsTest is Test {
 
     // ——— Listing ownership ———
 
-    /// A catalog id must not be hijackable to redirect payment.
-    function test_revertsWhenOtherTriesToTakeOverListing() public {
+    /// The id is derived from (seller, catalogId), so a second address registering the
+    /// same catalog id gets its own listing and cannot touch the first seller's.
+    function test_squatterGetsDifferentListingThanSeller() public {
         vm.prank(other);
-        vm.expectRevert(
-            abi.encodeWithSelector(MarketplacePayments.NotSeller.selector, other, seller)
-        );
-        market.registerListing(LISTING, 1 * ONE);
+        bytes32 squatId = market.registerListing(CATALOG, 1 * ONE);
+
+        assertEq(squatId, market.listingIdFor(other, CATALOG));
+        assertTrue(squatId != LISTING, "different seller, different id");
+
+        (address sellerOfReal, uint256 realPrice, bool realActive) = market.listings(LISTING);
+        assertEq(sellerOfReal, seller, "real listing still bound to the real seller");
+        assertEq(realPrice, 100 * ONE, "real price untouched");
+        assertTrue(realActive);
+        (address sellerOfSquat,,) = market.listings(squatId);
+        assertEq(sellerOfSquat, other);
+    }
+
+    /// Squatting regression: registering first (front-running) a real seller's catalog id
+    /// must not capture that seller's payments.
+    function test_frontRunnerCannotCollectRealSellersPayments() public {
+        MarketplacePayments fresh =
+            new MarketplacePayments(address(usdc), platform, governor, FEE_BPS);
+        address attacker = makeAddr("attacker");
+
+        // The attacker registers the public catalog id before the real seller does.
+        vm.prank(attacker);
+        fresh.registerListing(CATALOG, 1 * ONE);
+        vm.prank(seller);
+        bytes32 realId = fresh.registerListing(CATALOG, 100 * ONE);
+
+        vm.startPrank(buyer);
+        usdc.approve(address(fresh), type(uint256).max);
+        fresh.purchase(realId, 100 * ONE);
+        vm.stopPrank();
+
+        assertEq(fresh.owed(seller), 80 * ONE, "the real seller is paid");
+        assertEq(fresh.owed(attacker), 0, "the squatter collects nothing");
+    }
+
+    /// Registering returns the derived id.
+    function test_registerReturnsDerivedId() public {
+        vm.prank(seller);
+        bytes32 id = market.registerListing(CATALOG, 7 * ONE);
+        assertEq(id, LISTING);
+        assertEq(id, market.listingIdFor(seller, CATALOG));
     }
 
     function test_sellerCanUpdateOwnPrice() public {
         vm.prank(seller);
-        market.registerListing(LISTING, 250 * ONE);
+        market.registerListing(CATALOG, 250 * ONE);
         (, uint256 price,) = market.listings(LISTING);
         assertEq(price, 250 * ONE);
     }
@@ -267,7 +310,11 @@ contract MarketplacePaymentsTest is Test {
 
     function test_governorRotation() public {
         vm.prank(governor);
-        market.setGovernor(other);
+        market.setPendingGovernor(other);
+        vm.prank(other);
+        market.acceptGovernor();
+        assertEq(market.governor(), other);
+        assertEq(market.pendingGovernor(), address(0));
         vm.prank(other);
         market.setFeeBps(500);
         assertEq(market.feeBps(), 500);
@@ -275,6 +322,76 @@ contract MarketplacePaymentsTest is Test {
         vm.prank(governor);
         vm.expectRevert(abi.encodeWithSelector(MarketplacePayments.NotGovernor.selector, governor));
         market.setFeeBps(100);
+    }
+
+    function test_pendingGovernor_strangerCannotAccept() public {
+        vm.prank(governor);
+        market.setPendingGovernor(other);
+        address stranger = address(0xBAD);
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(MarketplacePayments.NotPendingGovernor.selector, stranger));
+        market.acceptGovernor();
+        assertEq(market.governor(), governor);
+    }
+
+    function test_acceptGovernor_noPendingReverts() public {
+        vm.prank(address(0));
+        vm.expectRevert(abi.encodeWithSelector(MarketplacePayments.NotPendingGovernor.selector, address(0)));
+        market.acceptGovernor();
+    }
+
+    function test_oldGovernorKeepsPowersUntilAcceptance() public {
+        vm.prank(governor);
+        market.setPendingGovernor(other);
+        vm.prank(governor);
+        market.setFeeBps(300);
+        assertEq(market.feeBps(), 300);
+        vm.prank(other);
+        vm.expectRevert(abi.encodeWithSelector(MarketplacePayments.NotGovernor.selector, other));
+        market.setFeeBps(100);
+    }
+
+    function test_wrongHandoverCanBeCorrected() public {
+        address wrong = address(0xDEAD);
+        vm.prank(governor);
+        market.setPendingGovernor(wrong);
+        vm.prank(governor);
+        market.setPendingGovernor(other);
+        vm.prank(wrong);
+        vm.expectRevert(abi.encodeWithSelector(MarketplacePayments.NotPendingGovernor.selector, wrong));
+        market.acceptGovernor();
+        vm.prank(other);
+        market.acceptGovernor();
+        assertEq(market.governor(), other);
+    }
+
+    function test_pendingGovernorCannotNameSuccessor() public {
+        vm.prank(governor);
+        market.setPendingGovernor(other);
+        vm.prank(other);
+        vm.expectRevert(abi.encodeWithSelector(MarketplacePayments.NotGovernor.selector, other));
+        market.setPendingGovernor(address(0xCAFE));
+    }
+
+    function test_pendingGovernorCanBeCancelled() public {
+        vm.prank(governor);
+        market.setPendingGovernor(other);
+        vm.prank(governor);
+        market.setPendingGovernor(address(0));
+        vm.prank(other);
+        vm.expectRevert(abi.encodeWithSelector(MarketplacePayments.NotPendingGovernor.selector, other));
+        market.acceptGovernor();
+    }
+
+    function test_handoverEmitsBothEvents() public {
+        vm.expectEmit(true, false, false, false, address(market));
+        emit MarketplacePayments.PendingGovernorUpdated(other);
+        vm.prank(governor);
+        market.setPendingGovernor(other);
+        vm.expectEmit(true, false, false, false, address(market));
+        emit MarketplacePayments.GovernorUpdated(other);
+        vm.prank(other);
+        market.acceptGovernor();
     }
 
     function test_feeRecipientChangeRoutesLaterFeesOnly() public {
@@ -285,9 +402,10 @@ contract MarketplacePaymentsTest is Test {
         vm.prank(governor);
         market.setFeeRecipient(newPlatform);
 
-        bytes32 second = keccak256("second");
+        bytes32 secondCat = keccak256("second");
+        bytes32 second = market.listingIdFor(seller, secondCat);
         vm.prank(seller);
-        market.registerListing(second, 50 * ONE);
+        market.registerListing(secondCat, 50 * ONE);
         vm.prank(buyer);
         market.purchase(second, 50 * ONE);
 
@@ -324,53 +442,110 @@ contract MarketplacePaymentsTest is Test {
 
     // ——— Org-funded rail (purchaseFor) ———
 
-    /// The router approves the target for the intent's value, then calls it. Simulated
-    /// here by funding the router and approving `approved` before purchaseFor.
-    function _approveAndSettle(bytes32 id, address buyer_, uint256 approved, uint256 maxPrice)
-        private
-    {
-        address router = market.settlementRouter();
-        usdc.mint(router, approved);
-        vm.prank(router);
-        usdc.approve(address(market), approved);
-        vm.prank(router);
-        market.purchaseFor(id, buyer_, maxPrice);
+    function _wireRouter() private returns (MockSettlementRouter router) {
+        router = new MockSettlementRouter();
+        vm.prank(governor);
+        market.setSettlementRouter(address(router));
     }
 
-    function _wireRouter() private returns (address router) {
-        router = makeAddr("router");
-        vm.prank(governor);
-        market.setSettlementRouter(router);
+    function _purchaseForCall(bytes32 id, address who, uint256 maxPrice)
+        private
+        pure
+        returns (bytes memory)
+    {
+        return abi.encodeCall(MarketplacePayments.purchaseFor, (id, who, maxPrice));
+    }
+
+    /// The router approves the target for `approved`, then calls it, reporting that it
+    /// paid `approved`. `approved` may differ from the price: that is what is under test.
+    function _approveAndSettle(bytes32 id, address who, uint256 approved, uint256 maxPrice)
+        private
+        returns (MockSettlementRouter router)
+    {
+        router = _wireRouter();
+        usdc.mint(address(router), approved);
+        router.settle(usdc, address(market), approved, _purchaseForCall(id, who, maxPrice));
     }
 
     function test_purchaseForPullsThePriceFromTheRouter() public {
-        address router = _wireRouter();
-        _approveAndSettle(LISTING, buyer, 100 * ONE, 100 * ONE);
+        MockSettlementRouter router = _approveAndSettle(LISTING, buyer, 100 * ONE, 100 * ONE);
 
         assertTrue(market.hasPurchased(LISTING, buyer), "buyer holds the receipt, not the router");
         assertEq(market.owed(seller), 80 * ONE);
         assertEq(market.owed(platform), 20 * ONE);
-        assertEq(usdc.balanceOf(router), 0, "the price was pulled");
+        assertEq(usdc.balanceOf(address(router)), 0, "the price was pulled");
         assertEq(market.unallocatedBalance(), 0, "pull consumed exactly the price");
     }
 
-    /// Approval beyond the price is not taken: the router keeps it for the refund.
-    function test_purchaseForPullsOnlyThePrice() public {
-        address router = _wireRouter();
-        _approveAndSettle(LISTING, buyer, 150 * ONE, 150 * ONE);
-
-        assertEq(usdc.balanceOf(router), 50 * ONE, "the excess stays with the router");
-        assertEq(usdc.balanceOf(address(market)), 100 * ONE);
-        assertEq(market.unallocatedBalance(), 0);
+    function test_purchaseForSettlesFreeListingWithNoPayment() public {
+        bytes32 freeCat = keccak256("free");
+        bytes32 free = market.listingIdFor(seller, freeCat);
+        vm.prank(seller);
+        market.registerListing(freeCat, 0);
+        _approveAndSettle(free, buyer, 0, 0);
+        assertTrue(market.hasPurchased(free, buyer));
     }
 
-    /// Without an approval nothing is credited.
-    function test_revertsPurchaseForWithoutApproval() public {
-        address router = _wireRouter();
-        usdc.mint(router, 100 * ONE);
-        vm.prank(router);
+    /// A payment above the price reverts rather than approving funds the purchase ignores.
+    function test_revertsPurchaseForOverPayment() public {
+        MockSettlementRouter router = _wireRouter();
+        usdc.mint(address(router), 150 * ONE);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                MarketplacePayments.DeliveryMismatch.selector, 100 * ONE, 150 * ONE
+            )
+        );
+        router.settle(usdc, address(market), 150 * ONE, _purchaseForCall(LISTING, buyer, 150 * ONE));
+        assertFalse(market.hasPurchased(LISTING, buyer));
+    }
+
+    /// Without a payment from this call nothing is credited.
+    function test_revertsPurchaseForWithoutPayment() public {
+        MockSettlementRouter router = _wireRouter();
+        vm.expectRevert(
+            abi.encodeWithSelector(MarketplacePayments.DeliveryMismatch.selector, 100 * ONE, 0)
+        );
+        router.settle(usdc, address(market), 0, _purchaseForCall(LISTING, buyer, 100 * ONE));
+    }
+
+    /// Audit PoC: tokens already sitting here (a stray transfer) must not fund a
+    /// zero-value purchase by another agent, and the router's own balance cannot either.
+    function test_zeroValuePurchaseCannotSpendStrayFunds() public {
+        MockSettlementRouter router = _wireRouter();
+        usdc.mint(address(market), 100 * ONE);
+        usdc.mint(address(router), 100 * ONE); // router balance with no payment reported
+
+        vm.expectRevert(
+            abi.encodeWithSelector(MarketplacePayments.DeliveryMismatch.selector, 100 * ONE, 0)
+        );
+        router.settleReporting(
+            address(market), address(market), 0, _purchaseForCall(LISTING, other, type(uint256).max)
+        );
+        assertFalse(market.hasPurchased(LISTING, other));
+        assertEq(market.unallocatedBalance(), 100 * ONE, "still recoverable by sweep");
+    }
+
+    /// A payment the router made to some other target is not a payment to this contract.
+    function test_revertsWhenSettlementWasForAnotherTarget() public {
+        MockSettlementRouter router = _wireRouter();
+        usdc.mint(address(router), 100 * ONE);
+        vm.expectRevert(
+            abi.encodeWithSelector(MarketplacePayments.DeliveryMismatch.selector, 100 * ONE, 0)
+        );
+        router.settleReporting(
+            address(market), other, 100 * ONE, _purchaseForCall(LISTING, buyer, 100 * ONE)
+        );
+    }
+
+    /// A router reporting a payment it never approved cannot leave debts unbacked: the
+    /// pull itself fails.
+    function test_revertsWhenReportedPaymentWasNotApproved() public {
+        MockSettlementRouter router = _wireRouter();
+        usdc.mint(address(router), 100 * ONE);
         vm.expectRevert();
-        market.purchaseFor(LISTING, buyer, 100 * ONE);
+        router.settleReporting(
+            address(market), address(market), 100 * ONE, _purchaseForCall(LISTING, buyer, 100 * ONE)
+        );
         assertFalse(market.hasPurchased(LISTING, buyer));
     }
 
@@ -387,38 +562,37 @@ contract MarketplacePaymentsTest is Test {
 
     /// A seller's accrued balance is never what pays for a router purchase.
     function test_purchaseForCannotConsumeAccruedSellerBalance() public {
-        address router = _wireRouter();
+        MockSettlementRouter router = _wireRouter();
 
         vm.prank(buyer);
         market.purchase(LISTING, 100 * ONE);
         assertEq(usdc.balanceOf(address(market)), 100 * ONE);
 
-        bytes32 second = keccak256("second");
+        bytes32 secondCat = keccak256("second");
+        bytes32 second = market.listingIdFor(seller, secondCat);
         vm.prank(seller);
-        market.registerListing(second, 100 * ONE);
+        market.registerListing(secondCat, 100 * ONE);
 
-        // The router has no funds of its own: the held balance belongs to payees.
-        vm.prank(router);
-        vm.expectRevert();
-        market.purchaseFor(second, other, 100 * ONE);
+        // The router pays nothing: the held balance belongs to payees.
+        vm.expectRevert(
+            abi.encodeWithSelector(MarketplacePayments.DeliveryMismatch.selector, 100 * ONE, 0)
+        );
+        router.settle(usdc, address(market), 0, _purchaseForCall(second, other, 100 * ONE));
         assertEq(market.totalOwed(), 100 * ONE);
     }
 
     function test_purchaseForRespectsMaxPrice() public {
-        address router = _wireRouter();
+        MockSettlementRouter router = _wireRouter();
         vm.prank(seller);
-        market.registerListing(LISTING, 500 * ONE);
+        market.registerListing(CATALOG, 500 * ONE);
 
-        usdc.mint(router, 500 * ONE);
-        vm.prank(router);
-        usdc.approve(address(market), 500 * ONE);
-        vm.prank(router);
+        usdc.mint(address(router), 500 * ONE);
         vm.expectRevert(
             abi.encodeWithSelector(
                 MarketplacePayments.PriceExceedsMax.selector, 500 * ONE, 100 * ONE
             )
         );
-        market.purchaseFor(LISTING, buyer, 100 * ONE);
+        router.settle(usdc, address(market), 500 * ONE, _purchaseForCall(LISTING, buyer, 100 * ONE));
     }
 
     function test_sweepRecoversStrayTransfersOnly() public {
@@ -445,7 +619,7 @@ contract MarketplacePaymentsTest is Test {
         FeeOnTransferToken fot = new FeeOnTransferToken();
         MarketplacePayments m = new MarketplacePayments(address(fot), platform, governor, 2000);
         vm.prank(seller);
-        m.registerListing(LISTING, 100 * ONE);
+        m.registerListing(CATALOG, 100 * ONE);
         fot.mint(buyer, 100 * ONE);
         vm.startPrank(buyer);
         fot.approve(address(m), 100 * ONE);
@@ -479,9 +653,10 @@ contract MarketplacePaymentsTest is Test {
         vm.prank(governor);
         market.setFeeBps(fee);
 
-        bytes32 id = keccak256(abi.encode(price, fee));
+        bytes32 catalog = keccak256(abi.encode(price, fee));
+        bytes32 id = market.listingIdFor(seller, catalog);
         vm.prank(seller);
-        market.registerListing(id, price);
+        market.registerListing(catalog, price);
 
         usdc.mint(buyer, price);
         vm.prank(buyer);
@@ -494,9 +669,10 @@ contract MarketplacePaymentsTest is Test {
 
     function testFuzz_everyPayeeCanAlwaysWithdraw(uint96 price) public {
         price = uint96(bound(price, 1, type(uint96).max));
-        bytes32 id = keccak256(abi.encode("fuzz", price));
+        bytes32 catalog = keccak256(abi.encode("fuzz", price));
+        bytes32 id = market.listingIdFor(seller, catalog);
         vm.prank(seller);
-        market.registerListing(id, price);
+        market.registerListing(catalog, price);
 
         usdc.mint(buyer, price);
         vm.prank(buyer);

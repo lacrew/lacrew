@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {SessionWiring} from "./utils/SessionWiring.sol";
 import {OrgRegistry} from "../src/OrgRegistry.sol";
 import {Treasury} from "../src/Treasury.sol";
 import {MockUSDC} from "../src/mocks/MockUSDC.sol";
@@ -32,7 +33,7 @@ contract ReentrantTarget {
 
 /// A call with value is settled pull-style: the target is approved for the value, takes what
 /// it needs, and whatever it leaves goes back to the agent's allowance.
-contract PullSettlementTest is Test {
+contract PullSettlementTest is SessionWiring {
     uint256 internal constant ONE = 1e6;
 
     address internal root = makeAddr("root");
@@ -75,6 +76,12 @@ contract PullSettlementTest is Test {
         PolicyStack stack = new PolicyStack(modules);
 
         router = new EscalationRouter(address(registry), address(stack));
+        {
+            address[] memory agents_ = new address[](2);
+            agents_[0] = manager;
+            agents_[1] = worker;
+            _wireSessions(router, registry, root, agents_);
+        }
         treasury = new Treasury(address(registry), address(usdc), address(router));
         router.setTreasury(address(treasury));
         router.setValueRecorder(address(budget));
@@ -152,9 +159,9 @@ contract PullSettlementTest is Test {
         _assertNoResidue(address(ignorer));
     }
 
-    function test_failedCallCostsNothing() public {
-        vm.expectEmit(true, true, false, true, address(router));
-        emit EscalationRouter.ActionExecuted(worker, address(puller), 0, false);
+    /// A failed call reverts the whole action with the target's revert data: nothing is spent.
+    function test_failedCallRevertsAndCostsNothing() public {
+        vm.expectRevert(bytes("boom"));
         router.propose(worker, address(puller), 40 * ONE, abi.encodeCall(PullingTarget.boom, ()));
         assertEq(treasury.allowanceBalance(worker), 100 * ONE);
         assertEq(budget.spentOf(worker), 0);
@@ -162,10 +169,18 @@ contract PullSettlementTest is Test {
     }
 
     function test_targetCannotPullBeyondTheValue() public {
+        vm.expectRevert(
+            abi.encodeWithSignature(
+                "ERC20InsufficientAllowance(address,uint256,uint256)",
+                address(puller),
+                0,
+                40 * ONE
+            )
+        );
         router.propose(
             worker, address(puller), 40 * ONE, abi.encodeCall(PullingTarget.pullTwice, (40 * ONE))
         );
-        assertEq(usdc.balanceOf(address(puller)), 0, "the over-pull reverted the whole call");
+        assertEq(usdc.balanceOf(address(puller)), 0, "the over-pull reverted the whole action");
         assertEq(treasury.allowanceBalance(worker), 100 * ONE);
         _assertNoResidue(address(puller));
     }
@@ -211,24 +226,56 @@ contract PullSettlementTest is Test {
     function test_targetCannotReenterTheRouter() public {
         ReentrantTarget reentrant = new ReentrantTarget(router, worker);
         whitelist.setAllowed(address(reentrant), true);
-        vm.expectEmit(true, true, false, true, address(router));
-        emit EscalationRouter.ActionExecuted(worker, address(reentrant), 0, false);
+        vm.expectRevert(abi.encodeWithSignature("ReentrancyGuardReentrantCall()"));
         router.propose(
             worker, address(reentrant), 10 * ONE, abi.encodeCall(ReentrantTarget.reenter, ())
         );
         assertEq(treasury.allowanceBalance(worker), 100 * ONE);
     }
 
-    /// End to end: the marketplace pulls the price and the agent keeps any headroom.
-    function test_marketplacePurchasePullsOnlyThePrice() public {
+    /// End to end: the marketplace pulls exactly the price the intent paid.
+    function test_marketplacePurchasePullsThePrice() public {
         MarketplacePayments market =
             new MarketplacePayments(address(usdc), makeAddr("platform"), address(this), 2000);
         market.setSettlementRouter(address(router));
         whitelist.setAllowed(address(market), true);
-        bytes32 listing = keccak256("listing");
+        bytes32 catalog = keccak256("listing");
+        bytes32 listing = market.listingIdFor(vendor, catalog);
         vm.prank(vendor);
-        market.registerListing(listing, 30 * ONE);
+        market.registerListing(catalog, 30 * ONE);
 
+        router.propose(
+            worker,
+            address(market),
+            30 * ONE,
+            abi.encodeCall(MarketplacePayments.purchaseFor, (listing, worker, 30 * ONE))
+        );
+
+        assertTrue(market.hasPurchased(listing, worker));
+        assertEq(usdc.balanceOf(address(market)), 30 * ONE);
+        assertEq(market.unallocatedBalance(), 0);
+        assertEq(treasury.allowanceBalance(worker), 70 * ONE);
+        assertEq(budget.spentOf(worker), 30 * ONE);
+        _assertNoResidue(address(market));
+    }
+
+    /// A payment above the price reverts the whole action instead of settling and refunding
+    /// the headroom: the marketplace settles only from the exact payment of its own call.
+    function test_marketplacePurchaseRevertsWhenPaymentExceedsThePrice() public {
+        MarketplacePayments market =
+            new MarketplacePayments(address(usdc), makeAddr("platform"), address(this), 2000);
+        market.setSettlementRouter(address(router));
+        whitelist.setAllowed(address(market), true);
+        bytes32 catalog = keccak256("listing");
+        bytes32 listing = market.listingIdFor(vendor, catalog);
+        vm.prank(vendor);
+        market.registerListing(catalog, 30 * ONE);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                MarketplacePayments.DeliveryMismatch.selector, 30 * ONE, 50 * ONE
+            )
+        );
         router.propose(
             worker,
             address(market),
@@ -236,11 +283,9 @@ contract PullSettlementTest is Test {
             abi.encodeCall(MarketplacePayments.purchaseFor, (listing, worker, 50 * ONE))
         );
 
-        assertTrue(market.hasPurchased(listing, worker));
-        assertEq(usdc.balanceOf(address(market)), 30 * ONE);
-        assertEq(market.unallocatedBalance(), 0);
-        assertEq(treasury.allowanceBalance(worker), 70 * ONE, "headroom above the price returns");
-        assertEq(budget.spentOf(worker), 30 * ONE);
+        assertFalse(market.hasPurchased(listing, worker));
+        assertEq(treasury.allowanceBalance(worker), 100 * ONE, "nothing was spent");
+        assertEq(budget.spentOf(worker), 0);
         _assertNoResidue(address(market));
     }
 }

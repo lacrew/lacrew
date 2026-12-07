@@ -409,8 +409,8 @@ describe("sandbox story over HTTP", () => {
 
   it("names a revert by the contract's own error", async () => {
     const api = appFor(createSandboxRuntime());
-    // Nothing is pending, so there is nothing for anyone to execute.
-    const res = await api.post("/governance/execute", { proposalId: "99" });
+    // Nothing was ever proposed, so there is nothing for anyone to veto.
+    const res = await api.post("/governance/veto", { proposalId: "99" });
     assert.equal(res.status, 422, JSON.stringify(res.body));
     assert.equal(res.body.reverted, true);
     assert.equal(res.body.simulated, true);
@@ -441,7 +441,7 @@ describe("sandbox story over HTTP", () => {
       "the module named is one of the org's own",
     );
     // Any other revert carries no verdict and no denial.
-    const other = await api.post("/governance/execute", { proposalId: "99" });
+    const other = await api.post("/governance/veto", { proposalId: "99" });
     assert.equal(other.body.verdict, undefined);
     assert.equal("denial" in other.body, false);
   });
@@ -679,7 +679,7 @@ describe("what only a chain can do", () => {
       ["faucet top-up", api.post("/faucet/top-up", { account: worker })],
       [
         "marketplace purchase",
-        api.post("/marketplace/purchase", { catalogId: "x", agent: worker }),
+        api.post("/marketplace/purchase", { catalogId: "x", seller: worker, agent: worker }),
       ],
       ["marketplace listing", api.post("/marketplace/list", { catalogId: "x", price: "1" })],
       ["marketplace withdrawal", api.post("/marketplace/withdraw")],
@@ -706,7 +706,7 @@ describe("what only a chain can do", () => {
       assert.equal(res.body.ledger, "sandbox", what);
     }
     // Reads that describe "nothing listed" stay answers, not refusals.
-    const quote = await api.get("/marketplace/quote?catalogId=x");
+    const quote = await api.get("/marketplace/quote?catalogId=x&seller=" + worker);
     assert.equal(quote.status, 200);
     assert.equal(quote.body.listed, false);
   });
@@ -999,6 +999,19 @@ describe("an orchestrator on a chain is unchanged", () => {
       spendTarget: addr("d"),
     });
   }
+
+  it("reads the root from the chain, not the address book, so a rotation is followed", async () => {
+    // Governance rotated the root to addr("e"); the booked addr("a") is retired.
+    const rotated = chainRuntime({ getSessionRoot: async () => addr("e") });
+    assert.equal(await rotated.humanRootAddress(), addr("e"));
+    // Unreadable is unknown, never the stale booked key.
+    const down = chainRuntime({
+      getSessionRoot: async () => {
+        throw new Error("rpc down");
+      },
+    });
+    assert.equal(await down.humanRootAddress(), null);
+  });
 
   it("answers not_sandbox on every simulator control, and starts no simulator", async () => {
     const runtime = chainRuntime();

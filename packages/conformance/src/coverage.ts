@@ -39,12 +39,48 @@ export const NOT_SIMULATED: Record<string, string> = {
     "OpenZeppelin guard against approving from the zero address; msg.sender is never zero.",
   "MockUSDC.ERC20InvalidSender":
     "OpenZeppelin guard against transferring from the zero address; no caller can be it.",
+  "SpendCapPolicy.GovernorAlreadySet":
+    "Unreachable since setGovernor drops the admin: once a governor is bound nobody passes the admin check that precedes this one, so a second bind reverts NotAuthorized.",
+  "SpendCapPolicy.setEpochSchedule":
+    "Turns on the per-epoch budget, which is charged through the router's value recorder; the sandbox records no settled value (see EscalationRouter.setValueRecorder). The Foundry suite covers it (SpendCapEpochBudget.t.sol). TODO: mirror the epoch budget in the kernel once it records value.",
+  "SpendCapPolicy.setAgentEpochBudget":
+    "Per-agent epoch budget; not simulated for the same reason as setEpochSchedule.",
+  "SpendCapPolicy.setRecorder":
+    "Binds the router as the epoch budget's value recorder; not simulated for the same reason as setEpochSchedule.",
+  "SpendCapPolicy.recordValue":
+    "Called by the router on settled value; the sandbox records no settled value (see setEpochSchedule).",
+  "SpendCapPolicy.NotRecorder": "Raised only by recordValue, which is not simulated.",
+  "SpendCapPolicy.RecorderLocked": "Raised only by setRecorder, which is not simulated.",
+  "SpendCapPolicy.EpochStartInFuture": "Raised only by setEpochSchedule, which is not simulated.",
+  "WhitelistPolicy.GovernorAlreadySet":
+    "Unreachable since setGovernor drops the admin: once a governor is bound nobody passes the admin check that precedes this one, so a second bind reverts NotAuthorized.",
+  "EscalationRouter.SessionRegistryNotSet":
+    "Raised only by a router that never had a registry wired. Every org the scenarios deploy wires one at genesis and setSessionRegistry cannot clear it, so no scenario reaches it; the kernel unit test and the Foundry regression test (SessionRegistryRequired.t.sol) cover it.",
   "EscalationRouter.setValueRecorder":
     "Binds a CumulativeValuePolicy, which the sandbox does not model; a sandbox org records no settled value. TODO: mirror the module and the router's value recording in the kernel.",
   "EscalationRouter.setNodeValueRecorder":
     "Per-node binding of a CumulativeValuePolicy; not simulated for the same reason as setValueRecorder.",
-  "OrgRegistry.GovernorAlreadySet":
-    "Declared by the contract but never raised: setGovernor lets the current governor rebind.",
+  "EscalationRouter.pause":
+    "Emergency stop gated on the governance authority (the governor, or the deployer until one is bound). The sandbox kernel does not model the kill switch. TODO: mirror pause state and the EnforcedPause guard in the kernel.",
+  "EscalationRouter.unpause":
+    "Lifts the emergency stop; not simulated for the same reason as pause.",
+  "EscalationRouter.AlreadyPaused": "Raised only by pause(), which is not simulated.",
+  "EscalationRouter.NotPaused": "Raised only by unpause(), which is not simulated.",
+  "EscalationRouter.EnforcedPause": "Raised only while paused, and the sandbox never pauses.",
+  "Treasury.pause":
+    "Emergency stop gated on the governance authority. The sandbox treasury does not model the kill switch. TODO: mirror pause state and the EnforcedPause guard in the kernel.",
+  "Treasury.unpause": "Lifts the emergency stop; not simulated for the same reason as pause.",
+  "Treasury.AlreadyPaused": "Raised only by pause(), which is not simulated.",
+  "Treasury.NotPaused": "Raised only by unpause(), which is not simulated.",
+  "Treasury.EnforcedPause": "Raised only while paused, and the sandbox never pauses.",
+  "Treasury.withdraw":
+    "High-tier governed payout of liquid funds out of the treasury. Not modelled by the sandbox kernel. TODO: mirror it in the kernel.",
+  "GovernanceModule.WithdrawNotHighTier":
+    "Raised only when a withdraw proposal is below High tier; the sandbox does not simulate Treasury.withdraw.",
+  "EpochStreamer.EpochAlreadyRun":
+    "Defence in depth: epochs only run through runNextEpoch, which always advances to an epoch that has not run, so no call can raise it.",
+  "EpochStreamer.ZeroDuration":
+    "Raised only by the constructor, and conformance deploys the streamer through deployOrg with a non-zero duration.",
   "Treasury.SafeERC20FailedOperation":
     "SafeERC20 guard for tokens that return false. MockUSDC reverts with its own error instead.",
   "Treasury.TransferAmountMismatch":
@@ -52,7 +88,7 @@ export const NOT_SIMULATED: Record<string, string> = {
   "EscalationRouter.SafeERC20FailedOperation":
     "SafeERC20 guard on the router's approvals and transfers, for tokens that return false. MockUSDC never does.",
   "EscalationRouter.ReentrancyGuardReentrantCall":
-    "A settlement target calling back into the router. The router's own call swallows the revert (callOk false), and no simulated contract calls the router back; the Foundry suite covers it.",
+    "OpenZeppelin ReentrancyGuard on propose/resolve, raised when a call target re-enters the router. The sandbox kernel does not model callbacks (its targets cannot call back), so no target can re-enter; a failed target call reverts the whole action. Covered by RouterReentrancy.t.sol and PullSettlement.t.sol.",
 };
 
 /**
@@ -61,7 +97,7 @@ export const NOT_SIMULATED: Record<string, string> = {
  */
 export const NOT_SIMULATED_CONTRACTS: Record<string, string> = {
   MarketplacePayments:
-    "Buyer-to-seller settlement in real tokens. The sandbox client refuses its methods with SandboxNeedsChainError.",
+    "Buyer-to-seller settlement in real tokens. The sandbox client refuses its methods with SandboxNeedsChainError. Listing ids are derived onchain as keccak256(abi.encode(seller, catalogId)); that derivation is pinned by MarketplacePayments.t.sol (squatting regression) and an SDK test vector, not by a sandbox scenario.",
   MockWETH:
     "Second asset stack. A sandbox org has one asset stack (the primary one); multi-asset orgs need a chain.",
 };

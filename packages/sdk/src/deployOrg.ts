@@ -15,6 +15,7 @@
 import {
   createPublicClient,
   createWalletClient,
+  encodeFunctionData,
   type Abi,
   type Account,
   type Chain,
@@ -55,6 +56,9 @@ type Address = `0x${string}`;
 
 const MAX_UINT256 = 2n ** 256n - 1n;
 
+/** `GovernanceModule.Tier.High`, by ABI value. */
+const HIGH_TIER = 1;
+
 export type DeployOrgOptions = {
   transport: Transport;
   chain?: Chain;
@@ -77,6 +81,13 @@ export type DeployOrgOptions = {
    * Defaults to true; false leaves the deployer in charge.
    */
   bindGovernor?: boolean;
+  /**
+   * `EpochStreamer` schedule. `startOffset` is epoch 1's unlock time relative to
+   * the deployment block (default -60, so a few epochs are already unlocked) and
+   * `duration` the seconds between unlocks (default 1, a dev cadence). Real
+   * deploys pass a real period.
+   */
+  epoch?: { startOffset?: bigint; duration?: bigint };
   /**
    * Also deploy MarketplacePayments over the spend token, with the router as
    * its settlement router. `feeBps` defaults to 2000 and `feeRecipient` to the
@@ -219,6 +230,9 @@ export async function deployOrg(options: DeployOrgOptions): Promise<DeployedOrg>
   const epochStreamer = await deploy("EpochStreamer", epochStreamerAbi, epochStreamerBytecode, [
     treasury,
     root,
+    // Unlock times are anchored to the chain's clock, not the host's.
+    (await publicClient.getBlock()).timestamp + (options.epoch?.startOffset ?? -60n),
+    options.epoch?.duration ?? 1n,
   ]);
   await send(treasury, treasuryAbi, "setStreamer", [epochStreamer]);
 
@@ -226,7 +240,7 @@ export async function deployOrg(options: DeployOrgOptions): Promise<DeployedOrg>
     "SessionRegistry",
     sessionRegistryAbi,
     sessionRegistryBytecode,
-    [root],
+    [root, orgRegistry],
   );
   await send(escalationRouter, escalationRouterAbi, "setSessionRegistry", [sessionRegistry]);
   await send(sessionRegistry, sessionRegistryAbi, "setEscalationRouter", [escalationRouter]);
@@ -253,11 +267,34 @@ export async function deployOrg(options: DeployOrgOptions): Promise<DeployedOrg>
 
   if (options.bindGovernor ?? true) {
     await send(orgRegistry, orgRegistryAbi, "setGovernor", [governanceModule]);
+    await send(sessionRegistry, sessionRegistryAbi, "setGovernor", [governanceModule]);
     await send(treasury, treasuryAbi, "setGovernor", [governanceModule]);
     await send(escalationRouter, escalationRouterAbi, "setGovernor", [governanceModule]);
     await send(epochStreamer, epochStreamerAbi, "setGovernor", [governanceModule]);
     await send(whitelistPolicy, whitelistPolicyAbi, "setGovernor", [governanceModule]);
     await send(spendCapPolicy, spendCapPolicyAbi, "setGovernor", [governanceModule]);
+    // The governor-only fee, recipient, router and sweep setters belong to the org's
+    // governance too; the root keeps nothing once the handover is done. The marketplace
+    // was built with the root as governor, so the hand-over has two steps: the root names
+    // the module, then the module accepts through a High-tier proposal. The root is still
+    // the whole human electorate here, so its own yes vote executes it at once.
+    if (marketplacePayments) {
+      await send(marketplacePayments, marketplacePaymentsAbi, "setPendingGovernor", [
+        governanceModule,
+      ]);
+      const proposalId = await publicClient.readContract({
+        address: governanceModule,
+        abi: governanceModuleAbi as Abi,
+        functionName: "nextProposalId",
+      });
+      await send(governanceModule, governanceModuleAbi, "propose", [
+        HIGH_TIER,
+        marketplacePayments,
+        encodeFunctionData({ abi: marketplacePaymentsAbi as Abi, functionName: "acceptGovernor" }),
+      ]);
+      await send(governanceModule, governanceModuleAbi, "vote", [proposalId, true]);
+      await send(governanceModule, governanceModuleAbi, "execute", [proposalId]);
+    }
   }
 
   const chainId = options.chain?.id ?? (await publicClient.getChainId());

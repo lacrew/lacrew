@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createOnchainClient, type OnchainLacrewClient } from "@lacrew/sdk";
 import { CrewRuntime, createEphemeralSession } from "@lacrew/orchestrator";
+import { captureStderr, stuckLine } from "./stuck.js";
 import { PROTOCOL_NAME, PROTOCOL_VERSION, getAddresses, ANVIL_CHAIN_ID } from "@lacrew/core";
 import { http, parseEther, isAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -163,6 +164,24 @@ function cmdDeploy(args: string[]): void {
   if (!privateKey) {
     console.error("PRIVATE_KEY is required for a non-Anvil deploy (it becomes HUMAN_ROOT).");
     console.error("Use --anvil to deploy to a local Anvil with its well-known dev key.");
+    process.exitCode = 1;
+    return;
+  }
+
+  // contracts/lib is gitignored, so a fresh clone has no Solidity dependencies
+  // and forge fails with an unhelpful "Source ... not found".
+  const forgeLibs: [string, string][] = [
+    ["forge-std", "foundry-rs/forge-std"],
+    ["openzeppelin-contracts", "OpenZeppelin/openzeppelin-contracts@v5.3.0"],
+  ];
+  const missingLibs = forgeLibs.filter(([dir]) => !existsSync(join(contractsDir, "lib", dir)));
+  if (missingLibs.length > 0) {
+    console.error(
+      `Missing Solidity dependencies in ${join(contractsDir, "lib")}: ${missingLibs.map(([d]) => d).join(", ")}`,
+    );
+    console.error("Install them once, then re-run the deploy:");
+    console.error(`  cd ${contractsDir}`);
+    for (const [, spec] of missingLibs) console.error(`  forge install ${spec} --no-git`);
     process.exitCode = 1;
     return;
   }
@@ -844,7 +863,7 @@ Commands:
   gov fire <account>        Propose OrgRegistry.removeNode (--rpc)
   gov admit-human <addr> [power]  Propose GovernanceModule.admitHuman — seat a second human (high tier, --rpc)
   gov remove-human <addr>   Propose GovernanceModule.removeHuman — refused for the last human (high tier, --rpc)
-  gov seats                 Print the electorate and the quorums execute() gates on (--rpc)
+  gov seats                 Print the electorate and the quorums new proposals are held to (--rpc)
   gov reparent <acct> <parent>  Propose OrgRegistry.reparent (--rpc)
   gov grant <acct> <amountWei> [--asset <sym>]  Propose EpochStreamer.setGrant (high tier, --rpc)
   gov whitelist <target> [yes|no]  Propose WhitelistPolicy.setAllowed (--rpc)
@@ -897,15 +916,29 @@ Env:
   PRIVATE_KEY               Deployer / writer key
   INDEXER_PATH              Local indexer JSON for audit/pending
   SEPOLIA_RPC_URL           Ethereum Sepolia deploy (first testnet)
-  DATABASE_URL              Neon or Docker Postgres (pg-boss / @lacrew/db)
+  DATABASE_URL              Supabase or Docker Postgres (pg-boss / @lacrew/db)
 `);
   }
 }
+
+const stderrCapture = captureStderr();
 
 main()
   .catch((err) => {
     console.error(err);
     process.exitCode = 1;
+  })
+  // On any failure, end with one link to a prefilled issue (LACREW_NO_STUCK_LINK=1 hides it).
+  .then(() => {
+    if (process.exitCode && !process.env.LACREW_NO_STUCK_LINK) {
+      console.error(
+        stuckLine({
+          argv: process.argv.slice(2),
+          errorLines: stderrCapture.lines,
+          cliVersion: PROTOCOL_VERSION,
+        }),
+      );
+    }
   })
   // After the command, failed or not: a transaction it sent was paid for.
   .then(() => flushGasReports());

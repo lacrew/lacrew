@@ -28,6 +28,8 @@ export const spendScenarios: Scenario[] = [
 
   scenario("a spend cap is inclusive, at propose and at approval", (b) => {
     b.crew();
+    // Top the worker up to 500 so the three spends below are not limited by its grant.
+    b.call("root", "@streamer", "setGrant", ["worker", 500n * USDC]);
     b.call("root", "@streamer", "runNextEpoch");
     b.allow("worker", "worker", "target", 50n * USDC);
     const justOver = b.escalate("worker", "worker", "target", 50n * USDC + 1n);
@@ -43,7 +45,7 @@ export const spendScenarios: Scenario[] = [
     b.resolve("manager", over, true, { events: ["IntentEscalated"] });
     b.expect({
       intents: { [exact]: { resolved: true, approved: true }, [over]: { awaiting: "root" } },
-      allowance: { worker: 100n * USDC - 1n },
+      allowance: { worker: 200n * USDC - 1n },
     });
   }),
 
@@ -70,6 +72,7 @@ export const spendScenarios: Scenario[] = [
 
   scenario("an escalation climbs to the root when the manager's own policy escalates", (b) => {
     b.crew();
+    b.call("root", "@streamer", "setGrant", ["worker", 400n * USDC]);
     b.call("root", "@streamer", "runNextEpoch");
     const intent = b.escalate("worker", "worker", "target", 250n * USDC);
     b.resolve("manager", intent, true, { events: ["IntentEscalated"] });
@@ -91,6 +94,7 @@ export const spendScenarios: Scenario[] = [
 
   scenario("the root finalizes even when its own policy would escalate", (b) => {
     b.crew();
+    b.call("root", "@streamer", "setGrant", ["worker", 400n * USDC]);
     b.call("root", "@streamer", "runNextEpoch");
     b.call("root", "@spendCap", "setAgentCap", ["root", 1n]);
     const intent = b.escalate("worker", "worker", "target", 250n * USDC);
@@ -222,6 +226,7 @@ export const spendScenarios: Scenario[] = [
     "an inactive or removed approver resolves nothing; the root resolves in its place",
     (b) => {
       b.crew();
+      b.call("root", "@streamer", "setGrant", ["worker", 500n * USDC]);
       b.call("root", "@streamer", "runNextEpoch");
       const first = b.escalate("worker", "worker", "target", 75n * USDC);
       const second = b.escalate("worker", "worker", "target", 250n * USDC);
@@ -240,7 +245,7 @@ export const spendScenarios: Scenario[] = [
       });
       b.expect({
         intents: { [first]: { resolved: true, approved: true, awaiting: "manager" } },
-        allowance: { worker: 325n * USDC },
+        allowance: { worker: 425n * USDC },
       });
 
       // Removed from the tree, the approver is gone for good; the intent is not stranded.
@@ -256,7 +261,7 @@ export const spendScenarios: Scenario[] = [
         },
         pending: [],
         nodes: { manager: null, worker: { parent: "root" } },
-        allowance: { worker: 75n * USDC },
+        allowance: { worker: 175n * USDC },
         balance: { target: 325n * USDC },
       });
     },
@@ -295,7 +300,7 @@ export const spendScenarios: Scenario[] = [
     b.allow("root", "root", "target", 0n);
   }),
 
-  scenario("a call with value settles pull-style, and a failed call is contained", (b) => {
+  scenario("a call with value settles pull-style, and a failed call reverts the action", (b) => {
     b.crew();
     // A call with value approves the target instead of paying it. An address with no
     // code accepts the call but pulls nothing, so the value returns to the allowance.
@@ -316,21 +321,24 @@ export const spendScenarios: Scenario[] = [
     });
     b.expect({ allowance: { worker: 200n * USDC }, balance: { target: 0n } });
 
-    // A contract that refuses the router: the call fails, the action still stands.
+    // A contract that refuses the router: the call fails, and the whole action
+    // reverts with the target's own error, so nothing is spent or counted.
     b.call("root", "@whitelist", "setAllowed", ["@registry", true]);
-    b.call(
+    b.proposeReverts("NotAuthorized", "worker", "worker", "@registry", 10n * USDC, "OrgRegistry", {
+      call: { to: "@registry", fn: "addNode", args: ["worker2", KIND.worker, "root"] },
+    });
+    b.expect({ nodes: { worker2: null }, allowance: { worker: 200n * USDC } });
+
+    // Calldata no function answers reverts without data: ActionCallFailed.
+    b.proposeReverts(
+      "ActionCallFailed",
       "worker",
-      "@router",
-      "propose",
-      [
-        "worker",
-        "@registry",
-        0n,
-        { call: { to: "@registry", fn: "addNode", args: ["worker2", KIND.worker, "root"] } },
-      ],
-      { verdict: "ALLOW", events: ["ActionExecuted"] },
+      "worker",
+      "@registry",
+      0n,
+      undefined,
+      "0xdeadbeef",
     );
-    b.expect({ nodes: { worker2: null } });
 
     // The router holds the treasury's token mid-settlement, so the token is never a
     // target, whitelisted or not.

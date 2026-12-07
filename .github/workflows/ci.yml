@@ -16,10 +16,10 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
-      - name: Install forge-std
-        run: forge install foundry-rs/forge-std@v1.16.2 --no-git
-      - name: Install OpenZeppelin
-        run: forge install OpenZeppelin/openzeppelin-contracts@v5.3.0 --no-git
+        with:
+          version: v1.10.0
+      - name: Install pinned contract deps
+        run: bash script/install-libs.sh
       - name: Build
         run: forge build
       - name: Test
@@ -41,11 +41,12 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.10.0
       - name: Install contract deps
         working-directory: contracts
         run: |
-          forge install foundry-rs/forge-std@v1.16.2 --no-git
-          forge install OpenZeppelin/openzeppelin-contracts@v5.3.0 --no-git
+          bash script/install-libs.sh
           forge build
       # No version input: pnpm/action-setup reads the packageManager field,
       # and specifying both (when they differ) is an error.
@@ -88,11 +89,12 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.10.0
       - name: Install contract deps
         working-directory: contracts
         run: |
-          forge install foundry-rs/forge-std@v1.16.2 --no-git
-          forge install OpenZeppelin/openzeppelin-contracts@v5.3.0 --no-git
+          bash script/install-libs.sh
           forge build
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
@@ -138,28 +140,25 @@ jobs:
   # row mapping forgets to write round-trips there no matter what — which is how
   # a message's `blocks` shipped writing and reading as undefined while every
   # conversation test passed. This job is the pass that would have caught it.
+  #
+  # The database is Supabase Postgres (the Supabase image, started by the CLI
+  # from supabase/config.toml), not a stock postgres image — the hosted cloud
+  # runs on Supabase, so the stores are proven against what they deploy to.
   stores:
     name: Stores (Postgres)
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:19
-        env:
-          POSTGRES_USER: lacrew
-          POSTGRES_PASSWORD: lacrew
-          POSTGRES_DB: lacrew
-        ports:
-          - 5432:5432
-        # Without this the first query races the server's own startup.
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
-      DATABASE_URL: postgres://lacrew:lacrew@127.0.0.1:5432/lacrew
+      # Supabase CLI defaults: db port 54322, user/password/db postgres.
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54322/postgres
     steps:
       - uses: actions/checkout@v7
+      - uses: supabase/setup-cli@v3
+        with:
+          # Pinned; config.toml was migrated to the v3 keys ([inbucket] -> [local_smtp]).
+          version: 3.4.0
+      # Postgres only — no auth/storage/studio containers. `db start` blocks
+      # until the database is healthy, so the first query cannot race startup.
+      - run: supabase db start
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:

@@ -9,6 +9,7 @@ import {IOrgRegistry} from "./interfaces/IOrgRegistry.sol";
 import {IRateRecorder} from "./interfaces/IRateRecorder.sol";
 import {IValueRecorder} from "./interfaces/IValueRecorder.sol";
 import {ITreasurySpender} from "./interfaces/ITreasurySpender.sol";
+import {ISettlementContext} from "./interfaces/ISettlementContext.sol";
 import {SessionRegistry} from "./SessionRegistry.sol";
 import {SessionScopes} from "./SessionScopes.sol";
 
@@ -17,8 +18,9 @@ import {SessionScopes} from "./SessionScopes.sol";
 ///         Only active nodes resolve, and only for agents that are still active; the
 ///         org root covers an approver that has been deactivated or removed.
 /// @dev On ALLOW (propose or final resolve), optionally spends allowance and calls `target`.
-///      When `sessionRegistry` is set, `propose` must be signed by a valid session key for `agent`
-///      (or by `agent` itself for future AA EOAs).
+///      `propose` must be signed by a valid session key for `agent` (or by `agent` itself for
+///      future AA EOAs); a caller that is not the agent is refused until a SessionRegistry is wired,
+///      and the registry can be replaced but never cleared.
 ///
 ///      Settlement has two shapes, chosen by whether the action carries calldata:
 ///      - **Payment** (`value > 0`, empty `data`): the treasury transfers `value` to `target`.
@@ -28,7 +30,7 @@ import {SessionScopes} from "./SessionScopes.sol";
 ///        approve/transferFrom protocol works as-is, a contract that ignores the tokens costs
 ///        nothing, and a failed call costs nothing. Only what `target` kept is charged to the
 ///        value recorder.
-contract EscalationRouter is ReentrancyGuard {
+contract EscalationRouter is ReentrancyGuard, ISettlementContext {
     using SafeERC20 for IERC20;
 
     struct Intent {
@@ -52,9 +54,33 @@ contract EscalationRouter is ReentrancyGuard {
     address public immutable deployer;
     /// @notice GovernanceModule (or the deployer while bootstrapping) for the setters below.
     address public governor;
+    /// @notice Address named by the governor to take over; it has no power until it accepts.
+    address public pendingGovernor;
+
+    /// @notice Emergency stop: while set, anything that would settle (`_finalizeAction`)
+    ///         reverts. Rejections and escalation up the tree stay open, so pending
+    ///         intents can still be closed.
+    bool public paused;
+
+    /// @notice When an intent stops being resolvable, and which incarnation of its agent and
+    ///         of its current approver it was made under.
+    /// @dev Kept beside `Intent` so the public `intents` getter keeps its shape. A
+    ///      generation that no longer matches `OrgRegistry.generationOf` means the address
+    ///      was removed and re-added since, so the intent belongs to someone else's seat.
+    struct IntentLife {
+        uint64 expiresAt;
+        uint64 agentGeneration;
+        uint64 approverGeneration;
+    }
+
+    /// @notice Lifetime given to a new intent, in seconds. Governed.
+    uint64 public intentTtl = 7 days;
+    uint64 public constant MIN_INTENT_TTL = 1 hours;
+    uint64 public constant MAX_INTENT_TTL = 365 days;
 
     uint256 public nextIntentId = 1;
     mapping(uint256 => Intent) public intents;
+    mapping(uint256 => IntentLife) public intentLife;
     /// @notice Optional per-node policy stack override (falls back to `policy`).
     mapping(address => IPolicyModule) public policyOf;
     /// @notice Optional per-node rate recorder (falls back to `rateRecorder`).
@@ -67,11 +93,28 @@ contract EscalationRouter is ReentrancyGuard {
     /// @notice Optional per-node value recorder (falls back to `valueRecorder`).
     mapping(address => IValueRecorder) public valueRecorderOf;
 
+    /// @dev How many recorder slots (global or per-node, rate or value) currently point at an
+    ///      address. A recorder trusts the router as `msg.sender`, so any bound one is off limits
+    ///      as a target for every agent, not just the node it is bound to. Counted rather than
+    ///      flagged because one recorder may serve several nodes.
+    mapping(address => uint256) private _recorderBindings;
+
+    /// @dev The action being executed: its target and what treasury paid it. Set only
+    ///      around the target call in `_finalizeAction`, so a target reads its own
+    ///      payment through `currentSettlement` and nothing else's.
+    address private transient _settlingTarget;
+    uint256 private transient _settlingPaid;
+
     event IntentCreated(uint256 indexed intentId, address indexed agent, address awaitingApprover);
     event IntentEscalated(uint256 indexed intentId, address indexed from, address indexed to);
     event IntentResolved(uint256 indexed intentId, bool approved);
+    /// @notice An intent was closed unapproved after its expiry, by anyone.
+    event IntentExpired(uint256 indexed intentId, address indexed closedBy);
+    event IntentTtlUpdated(uint64 intentTtl);
     /// @notice `value` is what the action cost the agent's allowance: the full value for a
     ///         payment, and for a pull-settled call only what the target kept.
+    /// @dev `callOk` is always true: a failing target call reverts the whole action
+    ///      (see `_finalizeAction`). The field stays for ABI stability.
     event ActionExecuted(
         address indexed agent,
         address indexed target,
@@ -86,11 +129,17 @@ contract EscalationRouter is ReentrancyGuard {
     event ValueRecorderUpdated(address indexed valueRecorder);
     event NodeValueRecorderUpdated(address indexed node, address indexed valueRecorder);
     event GovernorUpdated(address indexed governor);
+    event PendingGovernorUpdated(address indexed pendingGovernor);
     /// @notice A pull settlement left `returned` unpulled; it went back to `agent`'s allowance.
     event SettlementReturned(address indexed agent, address indexed target, uint256 returned);
+    event Paused(address indexed by);
+    event Unpaused(address indexed by);
 
     error IntentNotFound(uint256 intentId);
     error IntentAlreadyResolved(uint256 intentId);
+    error IntentHasExpired(uint256 intentId, uint64 expiresAt);
+    error IntentNotExpired(uint256 intentId, uint64 expiresAt);
+    error InvalidIntentTtl(uint64 ttl);
     error NotAwaitingApprover(address caller);
     error UnexpectedVerdict(Verdict verdict);
     error NoApprover(address agent);
@@ -102,6 +151,7 @@ contract EscalationRouter is ReentrancyGuard {
     error SessionTargetDenied(address agent, address target, address allowedTarget);
     error SessionScopeDenied(address agent, uint256 required, uint256 granted);
     error SessionTimeWindowDenied(address agent);
+    error SessionRegistryNotSet();
     /// @dev The router is `Treasury.spender`, `SessionRegistry.escalationRouter` and the
     ///      bound recorder of its rate and value modules. Letting an agent aim a policy-admitted
     ///      call at one of those would lend it the router's own authority. The treasury's token
@@ -109,6 +159,14 @@ contract EscalationRouter is ReentrancyGuard {
     ///      token itself would spend or approve away that balance outside the settlement.
     error ProtectedTarget(address target);
     error ZeroAddress();
+    error EnforcedPause();
+    /// @notice The target call reverted without revert data; the whole action is undone.
+    error ActionCallFailed(address target);
+    error AlreadyPaused();
+    /// @dev `acceptGovernor` was called by an address that is not the pending governor.
+    error NotPendingGovernor(address caller);
+    error GovernorAlreadySet();
+    error NotPaused();
 
     constructor(address orgRegistry_, address policy_) {
         if (orgRegistry_ == address(0)) revert ZeroAddress();
@@ -117,12 +175,61 @@ contract EscalationRouter is ReentrancyGuard {
         deployer = msg.sender;
     }
 
-    /// @notice Bind constitutional authority. The deployer binds it first; then only governor.
+    /// @notice Bind constitutional authority, once, by the deployer. Handing it on
+    ///         afterwards is two steps: `setPendingGovernor`, then `acceptGovernor`.
     function setGovernor(address governor_) external {
         if (governor_ == address(0)) revert ZeroAddress();
-        _onlyGovernorOrBootstrap();
+        if (governor != address(0)) revert GovernorAlreadySet();
+        if (msg.sender != deployer) revert NotAuthorized(msg.sender);
         governor = governor_;
         emit GovernorUpdated(governor_);
+    }
+
+    /// @notice Name the address that may take over governance. Current governor only;
+    ///         naming another address replaces the pending one, and the zero address
+    ///         cancels it. The governor keeps every power until the pending address calls
+    ///         `acceptGovernor`, so a wrong address is corrected by naming the right one.
+    function setPendingGovernor(address pending) external {
+        if (governor == address(0) || msg.sender != governor) revert NotAuthorized(msg.sender);
+        pendingGovernor = pending;
+        emit PendingGovernorUpdated(pending);
+    }
+
+    /// @notice Complete the hand-over: only the pending governor may call it.
+    function acceptGovernor() external {
+        if (pendingGovernor == address(0) || msg.sender != pendingGovernor) {
+            revert NotPendingGovernor(msg.sender);
+        }
+        governor = msg.sender;
+        pendingGovernor = address(0);
+        emit GovernorUpdated(msg.sender);
+    }
+
+    /// @notice Emergency stop. Any active human seat in the org tree, or the current
+    ///         governance authority, may pause; only that authority (the governor once
+    ///         bound, the deployer until then) can unpause, so lifting it goes through
+    ///         governance while stopping it needs no vote.
+    function pause() external {
+        if (paused) revert AlreadyPaused();
+        if (!_isHumanSeat(msg.sender) && msg.sender != _authority()) revert NotAuthorized(msg.sender);
+        paused = true;
+        emit Paused(msg.sender);
+    }
+
+    /// @notice Lift the emergency stop.
+    function unpause() external {
+        _onlyGovernorOrBootstrap();
+        if (!paused) revert NotPaused();
+        paused = false;
+        emit Unpaused(msg.sender);
+    }
+
+    /// @notice Set the lifetime of intents created from now on.
+    function setIntentTtl(uint64 ttl) external {
+        _onlyGovernorOrBootstrap();
+        if (ttl < MIN_INTENT_TTL || ttl > MAX_INTENT_TTL) revert InvalidIntentTtl(ttl);
+        intentTtl = ttl;
+        emit IntentTtlUpdated(ttl);
     }
 
     /// @notice Wire treasury for ALLOW execution.
@@ -135,13 +242,16 @@ contract EscalationRouter is ReentrancyGuard {
     /// @notice Wire rate-limit recorder.
     function setRateRecorder(address rateRecorder_) external {
         _onlyGovernorOrBootstrap();
+        _rebind(address(rateRecorder), rateRecorder_);
         rateRecorder = IRateRecorder(rateRecorder_);
         emit RateRecorderUpdated(rateRecorder_);
     }
 
-    /// @notice Wire SessionRegistry so propose requires a valid session key.
+    /// @notice Wire SessionRegistry so propose requires a valid session key. It can be
+    ///         replaced but never cleared: a zero registry would leave no session to check.
     function setSessionRegistry(address sessionRegistry_) external {
         _onlyGovernorOrBootstrap();
+        if (sessionRegistry_ == address(0)) revert ZeroAddress();
         sessionRegistry = SessionRegistry(sessionRegistry_);
         emit SessionRegistryUpdated(sessionRegistry_);
     }
@@ -159,6 +269,7 @@ contract EscalationRouter is ReentrancyGuard {
     function setNodeRateRecorder(address node, address rateRecorder_) external {
         _onlyGovernorOrBootstrap();
         if (node == address(0)) revert ZeroAddress();
+        _rebind(address(rateRecorderOf[node]), rateRecorder_);
         rateRecorderOf[node] = IRateRecorder(rateRecorder_);
         emit NodeRateRecorderUpdated(node, rateRecorder_);
     }
@@ -166,6 +277,7 @@ contract EscalationRouter is ReentrancyGuard {
     /// @notice Wire the value recorder charged with every settled spend.
     function setValueRecorder(address valueRecorder_) external {
         _onlyGovernorOrBootstrap();
+        _rebind(address(valueRecorder), valueRecorder_);
         valueRecorder = IValueRecorder(valueRecorder_);
         emit ValueRecorderUpdated(valueRecorder_);
     }
@@ -175,8 +287,20 @@ contract EscalationRouter is ReentrancyGuard {
     function setNodeValueRecorder(address node, address valueRecorder_) external {
         _onlyGovernorOrBootstrap();
         if (node == address(0)) revert ZeroAddress();
+        _rebind(address(valueRecorderOf[node]), valueRecorder_);
         valueRecorderOf[node] = IValueRecorder(valueRecorder_);
         emit NodeValueRecorderUpdated(node, valueRecorder_);
+    }
+
+    /// @notice Whether `account` is bound as any rate or value recorder, global or per-node.
+    function isBoundRecorder(address account) public view returns (bool) {
+        return _recorderBindings[account] != 0;
+    }
+
+    function _rebind(address oldRecorder, address newRecorder) private {
+        if (oldRecorder == newRecorder) return;
+        if (oldRecorder != address(0)) _recorderBindings[oldRecorder]--;
+        if (newRecorder != address(0)) _recorderBindings[newRecorder]++;
     }
 
     /// @notice Propose an action; ALLOW executes spend+call, ESCALATE creates an intent, DENY reverts.
@@ -188,13 +312,13 @@ contract EscalationRouter is ReentrancyGuard {
     ) external nonReentrant returns (uint256 intentId, Verdict verdict) {
         IOrgRegistry.Node memory agentNode = orgRegistry.getNode(agent);
         if (!agentNode.active) revert InactiveAgent(agent);
-        _requireUnprotectedTarget(agent, target, value, data.length);
+        _requireUnprotectedTarget(target, value, data.length);
         uint256 scopeMask = _requireValidSession(agent, target, value);
-        // Count this propose against the key's rate limit (no-op unless wired and
-        // the key has one). Reverts here roll back the count, so only a propose
-        // that actually proceeds is charged.
+        // Count this propose against the key's rate limit and cumulative value
+        // ceiling (no-op unless wired and the key has them). Reverts here roll back
+        // the counts, so only a propose that actually proceeds is charged.
         if (address(sessionRegistry) != address(0)) {
-            sessionRegistry.recordProposal(agent, msg.sender);
+            sessionRegistry.recordProposal(agent, msg.sender, value);
         }
 
         verdict = _policyFor(agent).check(agent, target, value, data);
@@ -225,6 +349,12 @@ contract EscalationRouter is ReentrancyGuard {
             approved: false
         });
 
+        intentLife[intentId] = IntentLife({
+            expiresAt: uint64(block.timestamp) + intentTtl,
+            agentGeneration: orgRegistry.generationOf(agent),
+            approverGeneration: orgRegistry.generationOf(agentNode.parent)
+        });
+
         _recordRate(agent);
         emit IntentCreated(intentId, agent, agentNode.parent);
     }
@@ -251,10 +381,13 @@ contract EscalationRouter is ReentrancyGuard {
         Intent storage intent = intents[intentId];
         if (intent.agent == address(0)) revert IntentNotFound(intentId);
         if (intent.resolved) revert IntentAlreadyResolved(intentId);
+        IntentLife storage life = intentLife[intentId];
+        if (block.timestamp >= life.expiresAt) revert IntentHasExpired(intentId, life.expiresAt);
         address awaiting = intent.awaitingApprover;
+        bool awaitingLive = _isCurrentNode(awaiting, life.approverGeneration);
         if (msg.sender == awaiting) {
-            if (!_isActiveNode(awaiting)) revert InactiveApprover(awaiting);
-        } else if (msg.sender != orgRegistry.root() || _isActiveNode(awaiting)) {
+            if (!awaitingLive) revert InactiveApprover(awaiting);
+        } else if (msg.sender != orgRegistry.root() || awaitingLive) {
             revert NotAwaitingApprover(msg.sender);
         }
 
@@ -265,10 +398,9 @@ contract EscalationRouter is ReentrancyGuard {
             return;
         }
 
-        if (!_isActiveNode(intent.agent)) revert InactiveAgent(intent.agent);
+        if (!_isCurrentNode(intent.agent, life.agentGeneration)) revert InactiveAgent(intent.agent);
 
-        Verdict verdict =
-            _policyFor(msg.sender).check(msg.sender, intent.target, intent.value, intent.data);
+        Verdict verdict = _policyFor(msg.sender).check(msg.sender, intent.target, intent.value, intent.data);
 
         if (verdict == Verdict.DENY) {
             intent.resolved = true;
@@ -301,46 +433,89 @@ contract EscalationRouter is ReentrancyGuard {
         address nextApprover = approver.parent;
         address previous = intent.awaitingApprover;
         intent.awaitingApprover = nextApprover;
+        life.approverGeneration = orgRegistry.generationOf(nextApprover);
         emit IntentEscalated(intentId, previous, nextApprover);
     }
 
-    function _finalizeAction(
-        address agent,
-        address target,
-        uint256 value,
-        bytes memory data
-    ) private {
+    /// @notice Close an intent that passed its expiry. Anyone may call; it only ever
+    ///         rejects, so it needs no authority and frees nobody's funds.
+    function closeExpired(uint256 intentId) external {
+        Intent storage intent = intents[intentId];
+        if (intent.agent == address(0)) revert IntentNotFound(intentId);
+        if (intent.resolved) revert IntentAlreadyResolved(intentId);
+        uint64 expiresAt = intentLife[intentId].expiresAt;
+        if (block.timestamp < expiresAt) revert IntentNotExpired(intentId, expiresAt);
+        intent.resolved = true;
+        intent.approved = false;
+        emit IntentExpired(intentId, msg.sender);
+        emit IntentResolved(intentId, false);
+    }
+
+    function _finalizeAction(address agent, address target, uint256 value, bytes memory data) private {
+        if (paused) revert EnforcedPause();
         uint256 settled = value;
-        bool callOk = true;
-        if (value > 0 && address(treasury) != address(0)) {
-            if (data.length == 0) {
-                treasury.spendAllowance(agent, value, target);
-            } else {
-                (settled, callOk) = _settlePull(agent, target, value, data);
-            }
-        } else if (data.length > 0) {
-            (callOk, ) = target.call(data);
+        // A pull settlement records its value after the call, once it knows what the
+        // target kept. Every other path charges the value before the call, as before.
+        bool pull = value > 0 && data.length > 0 && address(treasury) != address(0);
+        if (value > 0 && !pull) {
+            if (address(treasury) != address(0)) treasury.spendAllowance(agent, value, target);
+            _recordValue(agent, target, value);
         }
-        if (settled > 0) _recordValue(agent, target, settled);
+
+        // Count the action before any external call to the target (checks-effects-interactions):
+        // a target that calls back into the router must see this action already
+        // inside the RateLimitPolicy window.
         _recordRate(agent);
-        emit ActionExecuted(agent, target, settled, callOk);
+
+        // Payment and action are atomic: if the target call fails, the whole
+        // propose/resolve reverts, so the spend and the counts above are undone, the
+        // intent stays unresolved, and no funds are left stranded at a target that never acted.
+        if (pull) {
+            settled = _settlePull(agent, target, value, data);
+            if (settled > 0) _recordValue(agent, target, settled);
+        } else if (data.length > 0) {
+            _callTarget(target, data, 0);
+        }
+        emit ActionExecuted(agent, target, settled, true);
+    }
+
+    /// @dev Call `target`, bubbling its revert data (`ActionCallFailed` when it has none).
+    ///      `paid` is what treasury paid for this action, readable by `target` through
+    ///      `currentSettlement` for the length of the call. It is restored afterwards rather
+    ///      than cleared, so a nested action cannot erase the context of the one that
+    ///      contains it.
+    function _callTarget(address target, bytes memory data, uint256 paid) private {
+        address outerTarget = _settlingTarget;
+        uint256 outerPaid = _settlingPaid;
+        _settlingTarget = target;
+        _settlingPaid = paid;
+        (bool ok, bytes memory ret) = target.call(data);
+        _settlingTarget = outerTarget;
+        _settlingPaid = outerPaid;
+        if (!ok) {
+            if (ret.length == 0) revert ActionCallFailed(target);
+            assembly ("memory-safe") {
+                revert(add(ret, 0x20), mload(ret))
+            }
+        }
     }
 
     /// @dev Pull settlement. The router holds `value` only for the length of the call, and
-    ///      `target`'s approval never outlives it. Balance is measured against what the router
-    ///      held before, so stray tokens sent to the router are never spent or refunded.
-    ///      Tokens `target` sent back count as unpulled. Anything above `value` (a target
-    ///      paying the router more than it took) goes to the treasury as unreserved funds
-    ///      rather than inflating the agent's allowance.
+    ///      `target`'s approval never outlives it. A failed call reverts the whole action
+    ///      (`_callTarget`). Balance is measured against what the router held before, so
+    ///      stray tokens sent to the router are never spent or refunded. Tokens a successful
+    ///      `target` left unpulled or sent back go back to the agent's allowance. Anything
+    ///      above `value` (a target paying the router more than it took) goes to the treasury
+    ///      as unreserved funds rather than inflating the agent's allowance.
     function _settlePull(address agent, address target, uint256 value, bytes memory data)
         private
-        returns (uint256 settled, bool callOk)
+        returns (uint256 settled)
     {
         IERC20 token = treasury.token();
         uint256 before = token.balanceOf(address(this));
         treasury.spendAllowance(agent, value);
         token.forceApprove(target, value);
-        (callOk, ) = target.call(data);
+        _callTarget(target, data, value);
         token.forceApprove(target, 0);
 
         uint256 held = token.balanceOf(address(this));
@@ -353,6 +528,11 @@ contract EscalationRouter is ReentrancyGuard {
         }
         if (left > refund) token.safeTransfer(address(treasury), left - refund);
         settled = value - refund;
+    }
+
+    /// @inheritdoc ISettlementContext
+    function currentSettlement() external view returns (address target, uint256 paid) {
+        return (_settlingTarget, _settlingPaid);
     }
 
     function _recordRate(address agent) private {
@@ -371,22 +551,21 @@ contract EscalationRouter is ReentrancyGuard {
         }
     }
 
-    /// @dev Unset registry = unit-test bootstrap. Otherwise: valid session + scope
-    ///      + maxValue + target. Returns the granted scope mask so the caller can
-    ///      gate settlement separately; `type(uint256).max` when the registry is
-    ///      unset or the agent is acting for itself (no session to narrow it).
+    /// @dev The agent acting for itself needs no session. Anyone else needs a wired registry
+    ///      and a valid session + scope + maxValue + target. Returns the granted scope mask so
+    ///      the caller can gate settlement separately; `type(uint256).max` when the agent is
+    ///      acting for itself (no session to narrow it).
     function _requireValidSession(address agent, address target, uint256 value)
         private
         view
         returns (uint256 scopeMask)
     {
-        if (address(sessionRegistry) == address(0)) return type(uint256).max;
         if (msg.sender == agent) return type(uint256).max;
+        if (address(sessionRegistry) == address(0)) revert SessionRegistryNotSet();
         bool valid;
         uint256 maxValue;
         address allowedTarget;
-        (valid, maxValue, allowedTarget, scopeMask) =
-            sessionRegistry.keyLimits(agent, msg.sender);
+        (valid, maxValue, allowedTarget, scopeMask) = sessionRegistry.keyLimits(agent, msg.sender);
         if (!valid) revert InvalidSession(agent, msg.sender);
         if (scopeMask & SessionScopes.PROPOSE_INTENT == 0) {
             revert SessionScopeDenied(agent, SessionScopes.PROPOSE_INTENT, scopeMask);
@@ -417,7 +596,6 @@ contract EscalationRouter is ReentrancyGuard {
     ///      that trust the router as `msg.sender`, whatever the policy says. Checked
     ///      at propose so no such intent can even be created for a parent to approve.
     function _requireUnprotectedTarget(
-        address agent,
         address target,
         uint256 value,
         uint256 dataLength
@@ -425,10 +603,8 @@ contract EscalationRouter is ReentrancyGuard {
         // Unwired slots are zero; a zero target must not match them.
         if (target == address(0)) return;
         if (
-            target == address(this) || target == address(treasury)
-                || target == address(sessionRegistry) || target == address(rateRecorder)
-                || target == address(rateRecorderOf[agent]) || target == address(valueRecorder)
-                || target == address(valueRecorderOf[agent])
+            target == address(this) || target == address(treasury) || target == address(sessionRegistry)
+                || isBoundRecorder(target)
         ) {
             revert ProtectedTarget(target);
         }
@@ -450,6 +626,11 @@ contract EscalationRouter is ReentrancyGuard {
         }
     }
 
+    /// @dev Active now and still the incarnation the intent was recorded under.
+    function _isCurrentNode(address account, uint64 generation) private view returns (bool) {
+        return _isActiveNode(account) && orgRegistry.generationOf(account) == generation;
+    }
+
     function _policyFor(address node) private view returns (IPolicyModule) {
         IPolicyModule nodePolicy = policyOf[node];
         if (address(nodePolicy) != address(0)) return nodePolicy;
@@ -457,8 +638,19 @@ contract EscalationRouter is ReentrancyGuard {
     }
 
     /// @dev Governor once bound; the deployer until then.
+    function _authority() private view returns (address) {
+        return governor == address(0) ? deployer : governor;
+    }
+
+    function _isHumanSeat(address account) private view returns (bool) {
+        try orgRegistry.getNode(account) returns (IOrgRegistry.Node memory node) {
+            return node.active && node.kind == IOrgRegistry.NodeKind.HumanRoot;
+        } catch {
+            return false;
+        }
+    }
+
     function _onlyGovernorOrBootstrap() private view {
-        address authority = governor == address(0) ? deployer : governor;
-        if (msg.sender != authority) revert NotAuthorized(msg.sender);
+        if (msg.sender != _authority()) revert NotAuthorized(msg.sender);
     }
 }

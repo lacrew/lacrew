@@ -25,6 +25,9 @@ import {IPolicyModule} from "../src/interfaces/IPolicyModule.sol";
 contract DeployMockOrg is Script {
     uint256 internal constant USDC = 1e6;
     uint256 internal constant WETH = 1e18;
+    /// @dev Dev/demo chains only: 1s cadence so local loops can run epochs back to back.
+    ///      Production deploys must pass a real period (e.g. 1 days).
+    uint64 internal constant MOCK_EPOCH_DURATION = 1;
     /// @dev 20% platform take rate on marketplace sales.
     uint16 internal constant PLATFORM_FEE_BPS = 2000;
     /// @dev Anvil default account #1 — known key in lacrew/.env.example (demo only).
@@ -138,11 +141,11 @@ contract DeployMockOrg is Script {
         d.treasury.deposit(fundAmount);
         d.treasury.streamAllowance(worker, 200 * USDC, 1);
 
-        d.epochStreamer = new EpochStreamer(address(d.treasury), humanRoot);
+        d.epochStreamer = new EpochStreamer(address(d.treasury), humanRoot, uint64(block.timestamp), MOCK_EPOCH_DURATION);
         d.epochStreamer.setGrant(worker, 200 * USDC);
         d.treasury.setStreamer(address(d.epochStreamer));
 
-        d.sessionRegistry = new SessionRegistry(humanRoot);
+        d.sessionRegistry = new SessionRegistry(humanRoot, address(d.registry));
         d.router.setSessionRegistry(address(d.sessionRegistry));
         // Let the router record proposals against a key's rate limit.
         d.sessionRegistry.setEscalationRouter(address(d.router));
@@ -166,9 +169,23 @@ contract DeployMockOrg is Script {
         d.gov.setQuorumYes(2);
         d.gov.setQuorumHumanYes(1);
 
+        // The marketplace was constructed with the root as governor, so governance reaches
+        // it in two steps: the root names the module, then the module accepts through a
+        // High-tier proposal. The root is still the whole human electorate here, so the
+        // unanimity fast path executes it at once; this runs before `_seatSecondHuman`.
+        d.marketplace.setPendingGovernor(address(d.gov));
+        uint256 acceptId = d.gov.propose(
+            GovernanceModule.Tier.High,
+            address(d.marketplace),
+            abi.encodeCall(MarketplacePayments.acceptGovernor, ())
+        );
+        d.gov.vote(acceptId, true);
+        d.gov.execute(acceptId);
+
         _seatSecondHuman(d, humanRoot);
 
         d.registry.setGovernor(address(d.gov));
+        d.sessionRegistry.setGovernor(address(d.gov));
         d.treasury.setGovernor(address(d.gov));
         d.router.setGovernor(address(d.gov));
         d.epochStreamer.setGovernor(address(d.gov));
@@ -258,7 +275,7 @@ contract DeployMockOrg is Script {
         weth.approve(address(treasury), fundAmount);
         treasury.deposit(fundAmount);
 
-        EpochStreamer streamer = new EpochStreamer(address(treasury), humanRoot);
+        EpochStreamer streamer = new EpochStreamer(address(treasury), humanRoot, uint64(block.timestamp), MOCK_EPOCH_DURATION);
         streamer.setGrant(d.worker, 1 * WETH);
         treasury.setStreamer(address(streamer));
 

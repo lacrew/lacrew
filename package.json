@@ -6,9 +6,12 @@
   "license": "Apache-2.0",
   "packageManager": "pnpm@12.23.0",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
+    "local": "node scripts/local-setup.mjs",
+    "local:stop": "node scripts/local-setup.mjs --stop",
+    "rehearse:fork": "node scripts/fork-rehearsal.mjs",
     "build": "turbo run build",
     "dev": "turbo run dev --filter=@lacrew/orchestrator",
     "dev:sandbox": "pnpm --filter @lacrew/orchestrator dev:sandbox",
@@ -18,6 +21,7 @@
     "dev:indexer": "pnpm --filter @lacrew/indexer dev",
     "dev:all": "turbo run dev --filter=@lacrew/orchestrator --filter=@lacrew/indexer",
     "db:up": "docker compose up -d",
+    "db:supabase": "supabase db start",
     "db:migrate": "pnpm --filter @lacrew/db db:migrate",
     "test": "turbo run test",
     "lint": "turbo run lint",

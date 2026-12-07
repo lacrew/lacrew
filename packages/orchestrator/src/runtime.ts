@@ -67,6 +67,7 @@ import {
   type NodePolicyStack,
   narrowScopesForEscalation,
   policyForcesEscalation,
+  defaultHireTier,
 } from "@lacrew/core";
 import { createPublicClient, http, parseEther, parseEventLogs, type Hex, type Log } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -159,6 +160,19 @@ function sameScopes(a: readonly string[], b: readonly string[]): boolean {
   const left = [...a].sort();
   const right = [...b].sort();
   return left.every((scope, i) => scope === right[i]);
+}
+
+/**
+ * What a key may still propose under its lifetime value ceiling; undefined when it
+ * has none (or was not read).
+ */
+export function remainingSessionValue(
+  session: Pick<SessionKey, "maxTotalValue" | "spentValue"> | undefined,
+): bigint | undefined {
+  if (!session?.maxTotalValue) return undefined;
+  const max = BigInt(session.maxTotalValue);
+  const spent = BigInt(session.spentValue ?? "0");
+  return spent >= max ? 0n : max - spent;
 }
 
 /**
@@ -1067,6 +1081,8 @@ export class CrewRuntime {
       window?: { start: number; end: number };
       /** Propose rate limit; the chain refuses more than `maxProposals` per `ratePeriod`. */
       rate?: { maxProposals: number; ratePeriod: number };
+      /** Cumulative value ceiling over the key's life; the chain refuses a propose past it. */
+      maxTotalValue?: bigint;
     },
   ): Promise<SessionKey> {
     const forAgent = agent ?? this.workerAgent;
@@ -1090,6 +1106,7 @@ export class CrewRuntime {
       limits?.allowedTarget,
       limits?.window,
       limits?.rate,
+      limits?.maxTotalValue,
     );
     const held = this.sessions.get(key);
     // A cached session is only reusable when its scopes match what was asked
@@ -1133,6 +1150,7 @@ export class CrewRuntime {
           : {}),
         window: limits?.window,
         rate: limits?.rate,
+        ...(limits?.maxTotalValue ? { maxTotalValue: limits.maxTotalValue } : {}),
       });
       const { sessionId, txHash } = issued;
       // Root sponsors gas so the session key can submit propose (Phase 0; AA/paymaster later).
@@ -1156,6 +1174,9 @@ export class CrewRuntime {
           : {}),
         window: limits?.window,
         rate: limits?.rate,
+        ...(limits?.maxTotalValue
+          ? { maxTotalValue: limits.maxTotalValue.toString(), spentValue: "0" }
+          : {}),
         revoked: false,
         ...(delegation ? { delegation } : {}),
       };
@@ -1259,6 +1280,7 @@ export class CrewRuntime {
     allowedTarget?: `0x${string}`,
     window?: { start: number; end: number },
     rate?: { maxProposals: number; ratePeriod: number },
+    maxTotalValue?: bigint,
   ): string {
     // The target is part of the key for the same reason maxValue is: a cached key
     // pinned to a different target would either be rejected onchain or, worse,
@@ -1275,7 +1297,10 @@ export class CrewRuntime {
     // neither — that would reuse a tighter key as if it were looser.
     const w = window ? `${window.start}-${window.end}` : "any";
     const r = rate ? `${rate.maxProposals}/${rate.ratePeriod}` : "none";
-    return `${agent.toLowerCase()}:${ceiling.toString()}:${target}:${w}:${r}`;
+    // A key with a value ceiling is never handed to a boot that asked for none,
+    // nor a fresh ceiling satisfied by a key that already spent part of its own.
+    const t = maxTotalValue ? maxTotalValue.toString() : "none";
+    return `${agent.toLowerCase()}:${ceiling.toString()}:${target}:${w}:${r}:${t}`;
   }
 
   /**
@@ -1521,8 +1546,17 @@ export class CrewRuntime {
       (await this.listSessions()).find((s) => s.keyId === sessionId) ??
       this.findSessionEntry(sessionId)?.[1].session;
     const revoked = await this.revokeSessionById(sessionId, authorizedBy);
+    // A rotation must not refill a key's lifetime ceiling: the replacement gets only
+    // what the prior key had left. A spent-out key has no ceiling to express "none
+    // left" (0 means unlimited), so its replacement gets maxValue 0 instead.
+    const remaining = remainingSessionValue(prior);
     const session = await this.boot(prior?.agent, {
-      ...(prior?.maxValue ? { maxValue: BigInt(prior.maxValue) } : {}),
+      ...(remaining === 0n
+        ? { maxValue: 0n }
+        : prior?.maxValue
+          ? { maxValue: BigInt(prior.maxValue) }
+          : {}),
+      ...(remaining !== undefined && remaining > 0n ? { maxTotalValue: remaining } : {}),
       ...(prior?.allowedTarget ? { allowedTarget: prior.allowedTarget } : {}),
       ...(prior?.allowedTargets && prior.allowedTargets.length > 0
         ? { allowedTargets: prior.allowedTargets }
@@ -1548,11 +1582,26 @@ export class CrewRuntime {
     return { revoked: { sessionId, ...revoked }, session, preserved: Boolean(prior) };
   }
 
-  /** The chain's `SessionRegistry.humanRoot`, or null when unreadable. */
+  /**
+   * The chain's `SessionRegistry.humanRoot`, read live, or null when unreadable.
+   * Governance can rotate the root, so the address book's deploy-time
+   * `humanRoot` would keep vouching for a retired key; it is only the answer
+   * for a client with no session registry to ask.
+   */
   async humanRootAddress(): Promise<`0x${string}` | null> {
     if (!isProtocolClient(this.client)) return null;
+    const zero = "0x0000000000000000000000000000000000000000";
+    if (this.client.addresses.sessionRegistry) {
+      let onchain: `0x${string}` | null = null;
+      try {
+        onchain = await this.client.getSessionRoot();
+      } catch {
+        onchain = null;
+      }
+      return onchain && onchain !== zero ? onchain : null;
+    }
     const addr = this.client.addresses.humanRoot;
-    return addr && addr !== "0x0000000000000000000000000000000000000000" ? addr : null;
+    return addr && addr !== zero ? addr : null;
   }
 
   /* ——— standing agent controls (PRD F1.7) ——— */
@@ -2652,7 +2701,10 @@ export class CrewRuntime {
    * listing, so callers can show a catalog entry as browsable-but-not-buyable
    * rather than inventing a price the chain would not honour.
    */
-  async marketplaceQuote(catalogId: string): Promise<{
+  async marketplaceQuote(
+    seller: `0x${string}`,
+    catalogId: string,
+  ): Promise<{
     listed: boolean;
     gross: string;
     fee: string;
@@ -2665,9 +2717,9 @@ export class CrewRuntime {
       return { listed: false, gross: "0", fee: "0", net: "0", feeBps: 0 };
     }
     try {
-      const listing = await this.client.getListing(catalogId);
+      const listing = await this.client.getListing(seller, catalogId);
       if (!listing) return { listed: false, gross: "0", fee: "0", net: "0", feeBps: 0 };
-      const q = await this.client.quoteListing(catalogId);
+      const q = await this.client.quoteListing(seller, catalogId);
       return {
         listed: true,
         gross: q.gross.toString(),
@@ -2684,12 +2736,13 @@ export class CrewRuntime {
   }
 
   async marketplaceEntitlement(
+    seller: `0x${string}`,
     catalogId: string,
     buyer: `0x${string}`,
   ): Promise<{ purchased: boolean }> {
     if (!isOnchainClient(this.client)) return { purchased: false };
     try {
-      return { purchased: await this.client.hasPurchased(catalogId, buyer) };
+      return { purchased: await this.client.hasPurchased(seller, catalogId, buyer) };
     } catch {
       return { purchased: false };
     }
@@ -2703,12 +2756,13 @@ export class CrewRuntime {
    * paid product for free.
    */
   async marketplaceEntitlements(
+    seller: `0x${string}`,
     catalogId: string,
     buyers: `0x${string}`[],
   ): Promise<{ entitlements: Record<string, boolean>; purchased: boolean }> {
     const entitlements: Record<string, boolean> = {};
     for (const buyer of buyers) {
-      entitlements[buyer] = (await this.marketplaceEntitlement(catalogId, buyer)).purchased;
+      entitlements[buyer] = (await this.marketplaceEntitlement(seller, catalogId, buyer)).purchased;
     }
     return { entitlements, purchased: Object.values(entitlements).some(Boolean) };
   }
@@ -2719,6 +2773,8 @@ export class CrewRuntime {
    * approves — callers must not treat anything but `ALLOW` as a completed buy.
    */
   async marketplacePurchase(input: {
+    /** The listing's seller; a listing id is derived from (seller, catalogId). */
+    seller: `0x${string}`;
     catalogId: string;
     agent: `0x${string}`;
     buyer?: `0x${string}`;
@@ -2737,7 +2793,7 @@ export class CrewRuntime {
     // The router only accepts a propose signed by a live session key for the
     // paying agent, so ensure one exists and sign with it — the root wallet is
     // not a session and would be rejected.
-    const quote = await this.client.quoteListing(input.catalogId);
+    const quote = await this.client.quoteListing(input.seller, input.catalogId);
     const market = this.client.addresses.marketplacePayments;
     if (!market) throw new Error("marketplace_not_deployed");
 
@@ -2755,6 +2811,7 @@ export class CrewRuntime {
     });
     const result = await this.client.proposeMarketplacePurchase({
       agent: input.agent,
+      seller: input.seller,
       catalogId: input.catalogId,
       buyer: input.buyer,
       account: this.sessionSignerAccount(input.agent, quote.gross, market),
@@ -2764,6 +2821,7 @@ export class CrewRuntime {
       at: new Date().toISOString(),
       payload: {
         catalogId: input.catalogId,
+        seller: input.seller,
         agent: input.agent,
         buyer: input.buyer ?? input.agent,
         intentId: result.intentId,
@@ -3636,14 +3694,11 @@ export class CrewRuntime {
     checked: number;
   }> {
     if (!isProtocolClient(this.client)) return { executed: [], checked: 0 };
-    const [proposals, config] = await Promise.all([
-      this.client.getProposals(),
-      this.client.readGovernanceConfig(),
-    ]);
+    const proposals = await this.client.getProposals();
     const now = Math.floor(this.nowMs() / 1000);
     const executed: Array<{ proposalId: string; txHash?: `0x${string}`; simTxId?: string }> = [];
     for (const p of proposals) {
-      const decision = decideAutoExecute(p, config, now);
+      const decision = decideAutoExecute(p, now);
       if (!decision.execute) continue;
       try {
         const result = await this.executeGovernance(p.id);
@@ -4151,8 +4206,9 @@ export class CrewRuntime {
    * Org structure is constitutional, so every change is a governance proposal —
    * the orchestrator holds session keys only and must never be able to rewrite
    * the chart directly. The policy verdict picks the tier instead of
-   * proposal-vs-write: ALLOW earns Low tier (executes on quorum, no timelock),
-   * ESCALATE gets High tier (timelock + human veto), DENY raises nothing.
+   * proposal-vs-write: ALLOW earns Low tier where the GovernanceModule carries
+   * the action there (an agent hire, after the low-tier delay); any other action,
+   * and ESCALATE, get High tier (timelock + human veto); DENY raises nothing.
    */
   async orgAction(
     input: OrgActionInput & { principal?: `0x${string}`; ceiling?: `0x${string}` },
@@ -4167,7 +4223,10 @@ export class CrewRuntime {
     });
     if (verdict === "DENY") return { verdict };
 
-    const tier: GovernanceTier = verdict === "ALLOW" ? "low" : "high";
+    const tier: GovernanceTier =
+      verdict === "ALLOW" && input.action === "hire"
+        ? defaultHireTier(input.nodeKind ?? "worker_agent")
+        : "high";
     switch (input.action) {
       case "hire": {
         const r = await this.proposeHire({
@@ -4261,7 +4320,8 @@ export class CrewRuntime {
     const r = await this.proposeSetGrant({
       account: input.node!,
       amount: input.amount ?? 0n,
-      tier: verdict === "ALLOW" ? "low" : "high",
+      // Grants move treasury money: the module never carries them on the low tier.
+      tier: "high",
     });
     return { verdict, proposalId: r.proposalId, txHash: r.txHash, ...simRef(r) };
   }
@@ -4292,7 +4352,7 @@ export class CrewRuntime {
           throw new Error("governance propose requires onchain mode");
         }
         const r = await this.client.proposeGovernance({
-          tier: input.tier ?? "low",
+          tier: input.tier ?? "high",
           target: input.target!,
           data: (input.data ?? "0x") as `0x${string}`,
         });
@@ -4303,7 +4363,7 @@ export class CrewRuntime {
             proposalId: r.proposalId,
             action: "generic",
             target: input.target,
-            tier: input.tier ?? "low",
+            tier: input.tier ?? "high",
             txHash: r.txHash,
           },
         });

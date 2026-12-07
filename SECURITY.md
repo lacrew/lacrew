@@ -6,23 +6,25 @@ LaCrew’s product promise is **bounded blast radius**: agents can spend only wh
 
 This repository is **pre-audit** Phase 0/1 scaffolding. Treat all deployments as test-only until a professional audit is published (see PRD F1.2).
 
-| Control                                                            | Code status                                                                                                                                                          |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Policy stack (DENY / ESCALATE / ALLOW)                             | Implemented (+ fuzz: first-DENY-wins)                                                                                                                                |
-| Escalation climb + ALLOW spend execution                           | Implemented (EOA/router path; not ERC-4337 yet)                                                                                                                      |
-| Treasury conservation                                              | Invariant suite (reserved ≤ balance; sum allowances)                                                                                                                 |
-| Governance execute → OrgRegistry / Treasury / EpochStreamer grants | Implemented (role-weighted seats; human high-tier quorum)                                                                                                            |
-| High-tier timelock + human veto                                    | Implemented (+ fuzz: unbypassable timelock / veto)                                                                                                                   |
-| Multi-human seat admin                                             | Implemented (`admitHuman` / `removeHuman` governance-only; last human seat unremovable)                                                                              |
-| Session keys                                                       | `SessionRegistry` ephemeral EOAs; `propose` gated by key + `maxValue` + optional target; not ERC-4337                                                                |
-| Bootstrap authority                                                | `Treasury` / `EscalationRouter` setters and `RateLimitPolicy.setRecorder` are deployer-only until a governor is bound — never permissionless                         |
-| Router as a confused deputy                                        | `EscalationRouter.propose` refuses the contracts that trust the router as `msg.sender` (itself, Treasury, SessionRegistry, its rate recorders), whatever policy says |
-| Call settlement                                                    | Pull-based: target approved for exactly `value`, approval revoked after the call, unpulled rest refunded; the treasury token is a protected target; `nonReentrant`   |
-| Cumulative spend                                                   | `CumulativeValuePolicy` budgets settled value per agent (and per target) over a window, so many small ALLOWs escalate once they add up                               |
-| Non-vanilla tokens                                                 | Fee-on-transfer refused (`TransferAmountMismatch`); rebasing unsupported (`Treasury.shortfall()`); issuer blocklists scoped per asset stack (`SPEC.md §4.2`)         |
-| Governor hand-over                                                 | `GovernanceModule` forces High tier for any `setGovernor(address)` payload, same as proposals targeting the module itself                                            |
-| Issuer key lifetime                                                | `SessionRegistry.maxIssuerTtl` (root-set, 30 days default) bounds how far ahead the issuer may set a session expiry; root is unbound                                 |
-| Professional audit / Slither gate                                  | Slither in CI (`fail-on: high`); no formal audit yet                                                                                                                 |
+The findings of the internal audit, with their fix PRs and status, are in [docs/security/audit-2026-11.md](./docs/security/audit-2026-11.md). It is not a third-party audit.
+
+| Control                                                            | Code status                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Policy stack (DENY / ESCALATE / ALLOW)                             | Implemented (+ fuzz: first-DENY-wins)                                                                                                                                                                                                                                                                   |
+| Escalation climb + ALLOW spend execution                           | Implemented (EOA/router path; not ERC-4337 yet)                                                                                                                                                                                                                                                         |
+| Treasury conservation                                              | Invariant suite (reserved ≤ balance; sum allowances)                                                                                                                                                                                                                                                    |
+| Governance execute → OrgRegistry / Treasury / EpochStreamer grants | Implemented (role-weighted seats; human high-tier quorum)                                                                                                                                                                                                                                               |
+| High-tier timelock + human veto                                    | Implemented (+ fuzz: unbypassable timelock / veto)                                                                                                                                                                                                                                                      |
+| Multi-human seat admin                                             | Implemented (`admitHuman` / `removeHuman` governance-only; last human seat unremovable)                                                                                                                                                                                                                 |
+| Session keys                                                       | `SessionRegistry` ephemeral EOAs; `propose` gated by key + `maxValue` + optional target; not ERC-4337                                                                                                                                                                                                   |
+| Bootstrap authority                                                | `Treasury` / `EscalationRouter` setters and `RateLimitPolicy.setRecorder` are deployer-only until a governor is bound — never permissionless                                                                                                                                                            |
+| Router as a confused deputy                                        | `EscalationRouter.propose` refuses the contracts that trust the router as `msg.sender` (itself, Treasury, SessionRegistry, its rate recorders), whatever policy says                                                                                                                                    |
+| Call settlement                                                    | Pull-based: target approved for exactly `value`, approval revoked after the call, unpulled rest refunded; the treasury token is a protected target; `nonReentrant`                                                                                                                                      |
+| Cumulative spend                                                   | `CumulativeValuePolicy` budgets settled value per agent (and per target) over a window, so many small ALLOWs escalate once they add up                                                                                                                                                                  |
+| Non-vanilla tokens                                                 | Fee-on-transfer refused (`TransferAmountMismatch`); rebasing unsupported (`Treasury.shortfall()`); issuer blocklists scoped per asset stack (`SPEC.md §4.2`)                                                                                                                                            |
+| Governor hand-over                                                 | `setGovernor` binds once; handing it on is two steps (`setPendingGovernor`, then the new governor calls `acceptGovernor`). `GovernanceModule` forces High tier for `setGovernor(address)`, `setPendingGovernor(address)` and `acceptGovernor()` payloads, same as proposals targeting the module itself |
+| Issuer key lifetime                                                | `SessionRegistry.maxIssuerTtl` (root-set, 30 days default) bounds how far ahead the issuer may set a session expiry; root is unbound                                                                                                                                                                    |
+| Professional audit / Slither gate                                  | Slither in CI (`fail-on: high`); no formal audit yet                                                                                                                                                                                                                                                    |
 
 Docs that describe ERC-4337 / passkey AA roots are **design targets**, not current guarantees. Session scoping on `propose` is live on Anvil.
 
@@ -123,6 +125,22 @@ Revoking the root's seat also revokes its parameter admin and its veto, so
 governance can demote a root to an ordinary former member — but only while
 another human remains seated, and only with that root unable to veto the
 proposal, which in practice means with its cooperation.
+
+### Losing or rotating the root key
+
+The root address is replaceable onchain (`SPEC.md §6.2`). One High-tier
+`GovernanceModule.rotateRoot` proposal moves the root of the tree, of session
+admin and of the governance seat together, and with it the fallback resolve
+authority `EscalationRouter` reads from the tree. A **lost** root key is
+therefore recoverable by the other humans (or, for a solo org, by the root
+rotating to a new key while it still holds the old one). A **compromised** one
+is recoverable only if its holder does not veto the rotation: the veto above
+still applies, by design.
+
+Independently of rotation, governance can revoke any session and replace the
+session issuer (`SessionRegistry.setIssuer`, High tier) without the root's
+signature, so a compromised orchestrator issuer is not left in place waiting
+for the root.
 
 ## Reporting a vulnerability
 

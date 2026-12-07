@@ -32,7 +32,13 @@ export const governanceScenarios: Scenario[] = [
     // The root cannot write the tree by key once governance is bound.
     b.reverts("NotAuthorized", "root", "@registry", "addNode", ["manager", KIND.manager, "root"]);
 
-    const p = b.propose("stranger", LOW, hire("manager", KIND.manager, "root"));
+    // Only a seated voter may propose.
+    b.reverts("NoVotingPower", "stranger", "@gov", "propose", [
+      LOW,
+      "@registry",
+      { call: hire("manager", KIND.manager, "root") },
+    ]);
+    const p = b.propose("root", LOW, hire("manager", KIND.manager, "root"));
     b.expect({ proposals: { [p]: { state: "active", yesVotes: 0 } } });
     b.reverts("QuorumNotMet", "root", "@gov", "execute", [BigInt(p)]);
     b.reverts("NoVotingPower", "stranger", "@gov", "vote", [BigInt(p), true]);
@@ -47,14 +53,37 @@ export const governanceScenarios: Scenario[] = [
 
     b.reverts("ProposalNotActive", "root", "@gov", "execute", [BigInt(p)]);
     b.reverts("ProposalNotActive", "root", "@gov", "vote", [BigInt(p), true]);
-    // An id nobody proposed: no votes to count, and a deadline long past.
-    b.reverts("QuorumNotMet", "root", "@gov", "execute", [99n]);
+    // An id nobody proposed has a deadline of zero, so its execution window is long past:
+    // it closes as expired instead of counting votes.
+    b.execute("root", 99, { events: ["ProposalExpired"] });
+    b.expect({ proposals: { 99: { state: "expired" } } });
     b.reverts("ProposalNotActive", "root", "@gov", "vote", [99n, true]);
     // A veto has to name a proposal that exists: an id not yet created is refused.
     b.reverts("ProposalNotFound", "root", "@gov", "veto", [BigInt(p + 1)]);
     b.reverts("ProposalNotFound", "root", "@gov", "veto", [0n]);
     const next = b.propose("root", LOW, hire("worker", KIND.worker, "manager"));
     b.expect({ proposals: { [next]: { state: "active" } } });
+  }),
+
+  governed("a passed proposal nobody executes expires after the execution window", (b) => {
+    const stale = b.propose("root", LOW, hire("manager", KIND.manager, "root"));
+    b.vote("root", stale);
+    const fresh = b.propose("root", LOW, hire("worker", KIND.worker, "root"));
+    b.vote("root", fresh);
+    // Just inside the window (the later of the 3-day deadline and the delay, plus 14 days) it still runs.
+    b.warp(17 * DAY - 10);
+    b.execute("stranger", fresh, { events: ["NodeAdded", "ProposalExecuted"] });
+    // One second past it the proposal closes: no revert, no action, a yes-majority wasted.
+    b.warp(11);
+    b.execute("stranger", stale, { events: ["ProposalExpired"] });
+    b.expect({
+      proposals: { [stale]: { state: "expired" }, [fresh]: { state: "executed" } },
+      nodes: { worker: { parent: "root", kind: "worker_agent" } },
+    });
+    // Expired is final: it cannot be voted on, vetoed or executed.
+    b.reverts("ProposalNotActive", "root", "@gov", "execute", [BigInt(stale)]);
+    b.reverts("ProposalNotActive", "root", "@gov", "vote", [BigInt(stale), true]);
+    b.reverts("ProposalNotActive", "root", "@gov", "veto", [BigInt(stale)]);
   }),
 
   governed("the governance actions an org is run by", (b) => {
@@ -101,15 +130,16 @@ export const governanceScenarios: Scenario[] = [
     b.allow("worker", "worker", "target", 1n);
     b.escalate("worker", "worker", "target", 1n);
 
-    b.pass({ to: "@registry", fn: "setActive", args: ["worker", false] });
+    // Only a hire rides the low tier: suspending, moving and firing are high tier.
+    b.pass({ to: "@registry", fn: "setActive", args: ["worker", false] }, HIGH);
     b.proposeReverts("InactiveAgent", "worker", "worker", "target", 1n);
-    b.pass({ to: "@registry", fn: "setActive", args: ["worker", true] });
-    b.pass({ to: "@registry", fn: "reparent", args: ["worker", "root"] });
-    b.pass({ to: "@registry", fn: "removeNode", args: ["manager"] });
+    b.pass({ to: "@registry", fn: "setActive", args: ["worker", true] }, HIGH);
+    b.pass({ to: "@registry", fn: "reparent", args: ["worker", "root"] }, HIGH);
+    b.pass({ to: "@registry", fn: "removeNode", args: ["manager"] }, HIGH);
     b.expect({ tree: ["root", "worker"], nodes: { worker: { parent: "root", active: true } } });
 
     // A proposal may call an address that holds no contract; the call succeeds.
-    const external = b.propose("root", LOW, { to: "target", data: "0x1234" });
+    const external = b.propose("root", HIGH, { to: "target", data: "0x1234" });
     b.vote("root", external);
     b.execute("root", external, { events: ["ProposalExecuted"] });
     b.expect({ proposals: { [external]: { state: "executed" } } });
@@ -180,6 +210,45 @@ export const governanceScenarios: Scenario[] = [
       "@registry",
       { call: { to: "@registry", fn: "setGovernor", args: ["root"] } },
     ]);
+    // Naming a successor and accepting a hand-over are governor transfers too.
+    b.reverts("GovernorTransferNotHighTier", "root", "@gov", "propose", [
+      LOW,
+      "@registry",
+      { call: { to: "@registry", fn: "setPendingGovernor", args: ["root"] } },
+    ]);
+    b.reverts("GovernorTransferNotHighTier", "root", "@gov", "propose", [
+      LOW,
+      "@registry",
+      { call: { to: "@registry", fn: "acceptGovernor", args: [] } },
+    ]);
+    // The low tier carries an agent hire and nothing else unless the org allow-lists it.
+    b.reverts("ActionNotLowTier", "root", "@gov", "propose", [
+      LOW,
+      "@registry",
+      { call: { to: "@registry", fn: "removeNode", args: ["root"] } },
+    ]);
+    b.reverts("ActionNotLowTier", "root", "@gov", "propose", [
+      LOW,
+      "@registry",
+      { call: hire("human2", KIND.human, "root") },
+    ]);
+    b.reverts("ActionNotLowTier", "root", "@gov", "propose", [LOW, "@registry", "0xdeadbeef"]);
+    b.reverts("NotHumanRoot", "stranger", "@gov", "setLowTierSelector", ["0xdeadbeef", true]);
+    b.reverts("NotHumanRoot", "stranger", "@gov", "setLowTierDelay", [0n]);
+    for (const selector of ["0xc42cf535", "0xf235757f", "0xe58bb639"]) {
+      b.reverts("GovernorTransferNotHighTier", "root", "@gov", "setLowTierSelector", [
+        selector,
+        true,
+      ]);
+    }
+    b.reverts("InvalidLowTierDelay", "root", "@gov", "setLowTierDelay", [BigInt(30 * DAY + 1)]);
+    b.call("root", "@gov", "setLowTierSelector", ["0xdeadbeef", true], {
+      events: ["LowTierSelectorUpdated"],
+    });
+    b.call("root", "@gov", "setLowTierDelay", [BigInt(30 * DAY)], {
+      events: ["LowTierDelayUpdated"],
+    });
+    b.call("root", "@gov", "setLowTierDelay", [BigInt(DAY)]);
 
     // No key seats, re-weights or revokes a human.
     b.reverts("NotGovernance", "root", "@gov", "admitHuman", ["human2", 2n]);
@@ -231,12 +300,12 @@ export const governanceScenarios: Scenario[] = [
     b.vote("root", garbage);
     b.execute("root", garbage, { revert: "ActionFailed" });
 
-    // Before the deadline quorum executes even when no outweighs yes; after it, the proposal is defeated.
-    const early = b.propose("root", LOW, { to: "target", data: "0x" });
+    // Before the deadline a tally the noes win is refused; after it, the proposal is defeated.
+    const early = b.propose("root", LOW, hire("target", KIND.worker, "root"));
     b.vote("root", early);
     b.vote("manager", early, false);
-    b.execute("root", early, { events: ["ProposalExecuted"] });
-    const late = b.propose("root", LOW, { to: "target", data: "0x" });
+    b.reverts("Outvoted", "root", "@gov", "execute", [BigInt(early)]);
+    const late = b.propose("root", LOW, hire("target2", KIND.worker, "root"));
     b.vote("root", late);
     b.vote("manager", late, false);
     b.warp(HOUR + 1);
@@ -244,7 +313,7 @@ export const governanceScenarios: Scenario[] = [
     b.execute("root", late, { events: ["ProposalDefeated"] });
     b.expect({
       proposals: {
-        [early]: { state: "executed", yesVotes: 2, noVotes: 3 },
+        [early]: { state: "active", yesVotes: 2, noVotes: 3 },
         [late]: { state: "defeated" },
       },
     });
@@ -278,9 +347,10 @@ export const governanceScenarios: Scenario[] = [
       b.execute("root", p);
       b.expect({ proposals: { [p]: { state: "executed", yesVotes: 2, noVotes: 5 } } });
 
-      // Defeat needs the deadline to have passed: at the deadline itself, quorum still executes.
-      const first = b.propose("root", LOW, { to: "target", data: "0x" });
-      const second = b.propose("root", LOW, { to: "target", data: "0x" });
+      // Defeat needs the deadline to have passed: at the deadline itself, a losing
+      // tally is only refused.
+      const first = b.propose("root", LOW, hire("target", KIND.worker, "root"));
+      const second = b.propose("root", LOW, hire("target2", KIND.worker, "root"));
       for (const id of [first, second]) {
         b.vote("root", id);
         b.vote("manager", id, false);
@@ -288,10 +358,22 @@ export const governanceScenarios: Scenario[] = [
       // `first` was created at second D and `second` at D + 1; the clock is at D + 5.
       b.warp(3 * DAY - 5);
       // D + 3 days + 1 is `second`'s deadline: not past it.
-      b.execute("root", second, { events: ["ProposalExecuted"] });
+      b.reverts("Outvoted", "root", "@gov", "execute", [BigInt(second)]);
       // D + 3 days + 2 is past `first`'s.
       b.execute("root", first, { events: ["ProposalDefeated"] });
-      b.expect({ proposals: { [first]: { state: "defeated" }, [second]: { state: "executed" } } });
+      b.expect({ proposals: { [first]: { state: "defeated" }, [second]: { state: "active" } } });
+
+      // A low-tier hire the humans have not all backed waits out the delay, to the second.
+      // Proposed at second E, so the delay lifts at E + 1 day.
+      const hired = b.propose("manager", LOW, hire("stranger", KIND.worker, "root"));
+      b.vote("manager", hired);
+      b.reverts("TimelockNotElapsed", "root", "@gov", "execute", [BigInt(hired)]);
+      b.warp(DAY - 3);
+      // E + 1 day - 1: the last second of the delay.
+      b.reverts("TimelockNotElapsed", "root", "@gov", "execute", [BigInt(hired)]);
+      b.warp(1);
+      // E + 1 day: the delay is over.
+      b.execute("stranger", hired, { events: ["NodeAdded", "ProposalExecuted"] });
     },
   ),
 
@@ -354,19 +436,45 @@ export const governanceScenarios: Scenario[] = [
       seats: { human2: { power: 0n, role: "none" } },
       governance: { humanSeatCount: 1n },
     });
-    const later = b.propose("human2", LOW, hire("manager", KIND.manager, "root"));
+    b.reverts("NoVotingPower", "human2", "@gov", "propose", [
+      LOW,
+      "@registry",
+      { call: hire("manager", KIND.manager, "root") },
+    ]);
+    const later = b.propose("root", LOW, hire("manager", KIND.manager, "root"));
     b.reverts("NoVotingPower", "human2", "@gov", "vote", [BigInt(later), true]);
     b.reverts("NotHumanSeat", "human2", "@gov", "veto", [BigInt(later)]);
   }),
 
   governed("handing a contract's governor on takes a high-tier proposal", (b) => {
-    b.pass({ to: "@registry", fn: "setGovernor", args: ["root"] }, HIGH);
+    b.pass({ to: "@registry", fn: "setPendingGovernor", args: ["root"] }, HIGH);
+    // Naming a successor moves nothing: the module still governs the tree, and the
+    // pending address holds no power until it accepts.
+    b.reverts("NotAuthorized", "root", "@registry", "addNode", ["manager", KIND.manager, "root"]);
+    b.reverts("NotPendingGovernor", "stranger", "@registry", "acceptGovernor", []);
+    b.call("root", "@registry", "acceptGovernor", [], { events: ["GovernorUpdated"] });
     // The root governs the tree by key again; the module no longer can.
     b.call("root", "@registry", "addNode", ["manager", KIND.manager, "root"]);
     const p = b.propose("root", LOW, hire("worker", KIND.worker, "manager"));
     b.vote("root", p);
     b.execute("root", p, { revert: "ActionFailed" });
     b.expect({ tree: ["root", "manager"] });
+  }),
+
+  governed("the module takes a contract back through a high-tier accept proposal", (b) => {
+    b.pass({ to: "@registry", fn: "setPendingGovernor", args: ["root"] }, HIGH);
+    b.call("root", "@registry", "acceptGovernor", [], { events: ["GovernorUpdated"] });
+    // The root names the module; the module cannot act until its own proposal accepts.
+    b.call("root", "@registry", "setPendingGovernor", ["@gov"], {
+      events: ["PendingGovernorUpdated"],
+    });
+    const early = b.propose("root", LOW, hire("manager", KIND.manager, "root"));
+    b.vote("root", early);
+    b.execute("root", early, { revert: "ActionFailed" });
+    b.pass({ to: "@registry", fn: "acceptGovernor", args: [] }, HIGH);
+    b.reverts("NotAuthorized", "root", "@registry", "addNode", ["manager", KIND.manager, "root"]);
+    b.pass(hire("worker", KIND.worker, "root"), LOW);
+    b.expect({ tree: ["root", "worker"] });
   }),
 
   governed(
@@ -402,4 +510,44 @@ export const governanceScenarios: Scenario[] = [
     },
     { rootPower: 0n },
   ),
+
+  governed("a proposal is decided on the seats and bars it was created with", (b) => {
+    b.call("root", "@gov", "setVotingPower", ["manager", 1n, SEAT.agent]);
+
+    // Seats granted or re-weighted mid-vote do not touch a proposal already open.
+    const hireWorker = b.propose("root", LOW, hire("worker", KIND.worker, "root"));
+    b.call("root", "@gov", "setVotingPower", ["stranger", 5n, SEAT.agent]);
+    b.reverts("NotSeatedAtProposal", "stranger", "@gov", "vote", [BigInt(hireWorker), false]);
+    b.call("root", "@gov", "setVotingPower", ["manager", 9n, SEAT.agent]);
+    b.vote("manager", hireWorker, false);
+    b.expect({ proposals: { [hireWorker]: { noVotes: 1 } } }, "snapshot weight, not 9");
+    b.vote("root", hireWorker);
+    // A quorum raised mid-vote does not move the proposal's bar either.
+    b.call("root", "@gov", "setQuorumYes", [20n]);
+    b.execute("root", hireWorker, { events: ["NodeAdded", "ProposalExecuted"] });
+    b.expect({
+      proposals: { [hireWorker]: { state: "executed", yesVotes: 2, noVotes: 1 } },
+      nodes: { worker: { parent: "root" } },
+    });
+
+    // A seat revoked after creation keeps its snapshot weight on that proposal only.
+    b.call("root", "@gov", "setQuorumYes", [2n]);
+    const hireManager = b.propose("root", LOW, hire("manager", KIND.manager, "root"));
+    b.call("root", "@gov", "setVotingPower", ["manager", 0n, SEAT.none]);
+    b.vote("manager", hireManager, false);
+    b.expect({ proposals: { [hireManager]: { noVotes: 9 } } }, "revoked seat, snapshot weight");
+    b.vote("root", hireManager);
+    b.reverts("Outvoted", "root", "@gov", "execute", [BigInt(hireManager)]);
+    const later = b.propose("root", LOW, hire("manager", KIND.manager, "root"));
+    b.reverts("NoVotingPower", "manager", "@gov", "vote", [BigInt(later), false]);
+
+    // A human admitted mid-vote cannot vote on it and does not raise its unanimity bar:
+    // the root, every human of its electorate, has voted yes, so it skips the timelock.
+    const quorum = b.propose("root", HIGH, { to: "@gov", fn: "setQuorumHumanYes", args: [1n] });
+    b.vote("root", quorum);
+    b.pass({ to: "@gov", fn: "admitHuman", args: ["human2", 2n] }, HIGH);
+    b.reverts("NotSeatedAtProposal", "human2", "@gov", "vote", [BigInt(quorum), false]);
+    b.execute("root", quorum, { events: ["QuorumHumanYesUpdated", "ProposalExecuted"] });
+    b.expect({ proposals: { [quorum]: { state: "executed" } } });
+  }),
 ];

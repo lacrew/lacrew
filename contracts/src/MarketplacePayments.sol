@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ISettlementContext} from "./interfaces/ISettlementContext.sol";
 
 /// @title MarketplacePayments
 /// @notice Stablecoin settlement for marketplace listings: the buyer pays once, the
@@ -43,11 +44,14 @@ contract MarketplacePayments {
 
     /// @notice May change the fee, the fee recipient, and itself.
     address public governor;
+    /// @notice Address named by the governor to take over; it has no power until it accepts.
+    address public pendingGovernor;
 
     /// @notice EscalationRouter permitted to buy on behalf of an org.
     /// @dev The router settles a call by approving the target for the intent's value, so an
     ///      org-funded purchase pulls the price from the router like any buyer. Restricting
-    ///      `purchaseFor` to this address keeps the buyer naming to the org rail.
+    ///      `purchaseFor` to this address keeps the buyer naming to the org rail. It must
+    ///      implement `ISettlementContext`: `purchaseFor` asks it what this call paid.
     address public settlementRouter;
 
     struct Listing {
@@ -57,7 +61,10 @@ contract MarketplacePayments {
         bool active;
     }
 
-    /// @notice Listing id is `keccak256(catalogId)` — the catalog stays off-chain.
+    /// @notice Listing id is `keccak256(abi.encode(seller, catalogId))` where `catalogId` is
+    ///         the hash of the off-chain catalog entry — the catalog stays off-chain. Binding
+    ///         the seller into the id means nobody can register, or front-run, another
+    ///         seller's id.
     mapping(bytes32 => Listing) public listings;
 
     /// @notice Purchase receipts. Non-zero is proof of entitlement and its timestamp.
@@ -83,12 +90,15 @@ contract MarketplacePayments {
     event FeeUpdated(uint16 feeBps);
     event FeeRecipientUpdated(address indexed feeRecipient);
     event GovernorUpdated(address indexed governor);
+    event PendingGovernorUpdated(address indexed pendingGovernor);
     event SettlementRouterUpdated(address indexed settlementRouter);
     event UnallocatedSwept(address indexed to, uint256 amount);
 
     error ZeroAddress();
     error FeeTooHigh(uint16 requested, uint16 max);
     error NotGovernor(address caller);
+    /// @dev `acceptGovernor` was called by an address that is not the pending governor.
+    error NotPendingGovernor(address caller);
     error NotSeller(address caller, address seller);
     error ListingNotFound(bytes32 listingId);
     error ListingInactive(bytes32 listingId);
@@ -97,6 +107,7 @@ contract MarketplacePayments {
     error SellerCannotBuy(bytes32 listingId);
     error NothingOwed(address payee);
     error NotSettlementRouter(address caller);
+    error DeliveryMismatch(uint256 price, uint256 delivered);
     error TransferAmountMismatch(uint256 expected, uint256 actual);
     error NothingToSweep();
 
@@ -113,16 +124,20 @@ contract MarketplacePayments {
 
     // ——— Selling ———
 
-    /// @notice List `listingId` for `price`, or update the price of one you already own.
-    /// @dev The seller is bound on first registration; a different caller can never take
-    ///      over an id, so a catalog id cannot be hijacked to redirect payment.
-    function registerListing(bytes32 listingId, uint256 price) external {
+    /// @notice The id under which `seller` lists `catalogId`.
+    function listingIdFor(address seller, bytes32 catalogId) public pure returns (bytes32) {
+        return keccak256(abi.encode(seller, catalogId));
+    }
+
+    /// @notice List `catalogId` for `price` as the caller, or update the price of the caller's
+    ///         existing listing of it.
+    /// @dev The listing id is derived from `(msg.sender, catalogId)`, so the seller of an id is
+    ///      fixed by construction: another address registering the same `catalogId` gets a
+    ///      different listing and can never collect this seller's payments.
+    function registerListing(bytes32 catalogId, uint256 price) external returns (bytes32 listingId) {
+        listingId = listingIdFor(msg.sender, catalogId);
         Listing storage l = listings[listingId];
-        if (l.seller == address(0)) {
-            l.seller = msg.sender;
-        } else if (l.seller != msg.sender) {
-            revert NotSeller(msg.sender, l.seller);
-        }
+        l.seller = msg.sender;
         l.price = price;
         l.active = true;
         emit ListingRegistered(listingId, msg.sender, price);
@@ -149,15 +164,23 @@ contract MarketplacePayments {
 
     /// @notice Buy `listingId` for `buyer`, paid by the settlement router.
     /// @dev The org-funded rail. EscalationRouter approves this contract for the intent's
-    ///      value before calling, so the price is pulled exactly like `purchase`; whatever the
-    ///      router approved beyond the price stays with it and returns to the agent's allowance.
+    ///      value before calling, so the price is pulled exactly like `purchase`.
+    ///
+    ///      What this call was paid is read from the router (`currentSettlement`), never
+    ///      inferred from this contract's balance or allowance. The payment must equal the
+    ///      price exactly: less would let a purchase ride on tokens nobody paid *for this
+    ///      purchase* (a zero-value proposal), more would approve funds the purchase does not
+    ///      use. Either reverts (`DeliveryMismatch`) and the router undoes the action.
     ///
     ///      The purchase is credited to `buyer`, which the caller supplies. That is safe
     ///      because the caller is spending its own org's allowance: naming a different
     ///      buyer gifts the listing away rather than stealing one.
     function purchaseFor(bytes32 listingId, address buyer, uint256 maxPrice) external {
         if (msg.sender != settlementRouter) revert NotSettlementRouter(msg.sender);
+        (address target, uint256 paid) = ISettlementContext(msg.sender).currentSettlement();
+        uint256 delivered = target == address(this) ? paid : 0;
         uint256 price = _recordPurchase(listingId, buyer, maxPrice);
+        if (delivered != price) revert DeliveryMismatch(price, delivered);
         if (price > 0) _pullExact(msg.sender, price);
     }
 
@@ -237,11 +260,24 @@ contract MarketplacePayments {
         emit UnallocatedSwept(to, amount);
     }
 
-    function setGovernor(address governor_) external {
-        _onlyGovernor();
-        if (governor_ == address(0)) revert ZeroAddress();
-        governor = governor_;
-        emit GovernorUpdated(governor_);
+    /// @notice Name the address that may take over governance. Current governor only;
+    ///         naming another address replaces the pending one, and the zero address
+    ///         cancels it. The governor keeps every power until the pending address calls
+    ///         `acceptGovernor`, so a wrong address is corrected by naming the right one.
+    function setPendingGovernor(address pending) external {
+        if (governor == address(0) || msg.sender != governor) revert NotGovernor(msg.sender);
+        pendingGovernor = pending;
+        emit PendingGovernorUpdated(pending);
+    }
+
+    /// @notice Complete the hand-over: only the pending governor may call it.
+    function acceptGovernor() external {
+        if (pendingGovernor == address(0) || msg.sender != pendingGovernor) {
+            revert NotPendingGovernor(msg.sender);
+        }
+        governor = msg.sender;
+        pendingGovernor = address(0);
+        emit GovernorUpdated(msg.sender);
     }
 
     // ——— Views ———

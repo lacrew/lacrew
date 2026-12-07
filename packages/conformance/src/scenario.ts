@@ -162,6 +162,8 @@ export interface SessionOptions {
   targets?: Ref[];
   window?: [number, number];
   rate?: [number, number];
+  /** Cumulative value ceiling over the key's life (`issueScopedTimedBudget`). */
+  maxTotalValue?: bigint;
   from?: Ref;
 }
 
@@ -276,7 +278,17 @@ export class ScenarioBuilder {
   session(o: SessionOptions = {}): number {
     const from = o.from ?? "root";
     const base = this.sessionArgs(o);
-    if (o.window || o.rate) {
+    if (o.maxTotalValue !== undefined) {
+      this.call(from, "@sessions", "issueScopedTimedBudget", [
+        ...base,
+        o.targets ?? [],
+        o.window?.[0] ?? 0,
+        o.window?.[1] ?? 0,
+        o.rate?.[0] ?? 0,
+        o.rate?.[1] ?? 0,
+        o.maxTotalValue,
+      ]);
+    } else if (o.window || o.rate) {
       this.call(from, "@sessions", "issueScopedTimed", [
         ...base,
         o.targets ?? [],
@@ -327,10 +339,15 @@ export class ScenarioBuilder {
   }
 
   /** Propose, collect yes votes and execute; returns the proposal id. */
-  pass(action: CallSpec, tier: number = LOW, voters: Ref[] = ["root"]): number {
-    const id = this.propose("root", tier, action);
+  pass(
+    action: CallSpec,
+    tier: number = LOW,
+    voters: Ref[] = ["root"],
+    proposer: Ref = "root",
+  ): number {
+    const id = this.propose(proposer, tier, action);
     for (const voter of voters) this.vote(voter, id);
-    this.execute("root", id);
+    this.execute(proposer, id);
     return id;
   }
 

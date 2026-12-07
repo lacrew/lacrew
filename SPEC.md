@@ -44,7 +44,7 @@ reference:
 
 | Module                  | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SpendCapPolicy`        | Per-agent cap on `value`; over-cap → ESCALATE. Mutator `setAgentCap` is admin- or governor-gated.                                                                                                                                                                                                                                                                                                                                 |
+| `SpendCapPolicy`        | Per-agent cap on `value`; over-cap → ESCALATE. Optional per-epoch budget (`setEpochSchedule(epochStart, epochSeconds, defaultBudget)`, `setAgentEpochBudget`): settled value per agent summed over aligned epochs, fed by the router as its value recorder (`setRecorder`, once); a spend that would cross the epoch budget → ESCALATE. Mutators are admin- or governor-gated.                                                    |
 | `WhitelistPolicy`       | Unlisted `target` → DENY. Mutator `setAllowed` is admin- or governor-gated.                                                                                                                                                                                                                                                                                                                                                       |
 | `RateLimitPolicy`       | Sliding-window action count per agent; over-rate → ESCALATE. The router records via `IRateRecorder.record(agent)` — into the node's own recorder when one is bound (`rateRecorderOf`), else the global one. Params are constructor immutables: a different limit is a different module.                                                                                                                                           |
 | `CumulativeValuePolicy` | Settled value per agent — and per (agent, target) when `maxValuePerTarget` is non-zero — summed over an anchored window; a spend that would cross either budget → ESCALATE. The router records via `IValueRecorder.recordValue(agent, target, value)` on every settled spend with value — into the node's own recorder when one is bound (`valueRecorderOf`), else the global `valueRecorder`. Params are constructor immutables. |
@@ -147,7 +147,7 @@ never the treasury. `EpochStreamer` runs the schedule:
 
 ```solidity
 function setGrant(address node, uint256 amount) external;   // operator or governor
-function runNextEpoch() external returns (uint64 epoch);    // operator
+function runNextEpoch() external returns (uint64 epoch);    // operator; epoch n unlocks at epochStart + (n-1)*epochDuration
 function recipients() external view returns (address[] memory);
 ```
 
@@ -230,7 +230,11 @@ global `rateRecorder` otherwise; both `propose`-time escalations and
 finalized actions are charged against the window.
 
 - **ALLOW** → the action finalizes immediately: allowance settled (below),
-  `target` called, `ActionExecuted` emitted.
+  `target` called, `ActionExecuted` emitted. Payment and call are atomic: if the
+  target call reverts, the whole `propose`/`resolve` reverts with the target's
+  revert data (or `ActionCallFailed(target)` when it has none), so no funds
+  move, no allowance, rate or cumulative-value budget is consumed, and an
+  escalated intent stays pending, to be retried or rejected.
 - **ESCALATE** → a pending intent is created awaiting the agent's parent.
   `resolve(id, true)` from the awaiting approver re-checks the approver's own
   policy stack: within bounds it finalizes; over bounds the intent climbs
@@ -274,8 +278,9 @@ whether it carries calldata:
   revokes the approval, and hands whatever `target` did not pull back to the
   agent's allowance (`refundAllowance`, `SettlementReturned`). Tokens
   `target` sends back to the router count as unpulled. A DEX or any
-  approve/`transferFrom` protocol works unchanged; a contract that ignores
-  the tokens, or a call that fails, costs the agent nothing.
+  approve/`transferFrom` protocol works unchanged; a contract that succeeds
+  but ignores the tokens costs the agent nothing. A call that fails reverts
+  the whole action (above), so nothing is spent or refunded.
 
 `ActionExecuted.value` and the value recorder (§2) see what the action
 actually cost: the full value for a payment, only what `target` kept for a
@@ -291,32 +296,45 @@ any action that carries value or calldata.
 
 Session gating: `propose` requires a valid `SessionRegistry` key for
 `agent`, with `value <= maxValue` and, when pinned, `target == allowedTarget`.
+A key issued with `maxTotalValue` (`issueScopedTimedBudget`) may also propose
+at most that much value over its life: the router charges every propose that
+proceeds, escalated or not, through `recordProposal(agent, key, value)`, and
+the one that would cross it reverts `SessionTotalValueExceeded`.
 
 Events: `IntentCreated`, `IntentEscalated`, `IntentResolved`,
-`ActionExecuted(agent, target, value, callOk)`.
+`ActionExecuted(agent, target, value, callOk)` (`callOk` is always true: a
+failed call reverts the action instead of emitting).
 
 ## 6. GovernanceModule — constitutional actions
 
 Quorum voting over structure, budgets, and policy upgrades. Two tiers:
 
-- **Low** (`Tier.Low`): instant execution once `yesVotes >= quorumYes`.
+- **Low** (`Tier.Low`): instant execution once `yesVotes` meets the proposal's
+  snapshot quorum.
 - **High** (`Tier.High`): treasury/policy-touching; additionally requires
-  `yesHumanVotes >= quorumHumanYes`, a timelock (`eta`), and remains
-  human-vetoable until execution.
+  `yesHumanVotes` to meet the proposal's snapshot human quorum, a timelock
+  (`eta`), and remains human-vetoable until execution.
+
+Every proposal is decided on the electorate it was created with (§6.3): the
+quorum, the unanimity bar and each voter's weight are fixed at `propose`.
 
 Seats are role-weighted (`SeatRole.Human | Agent`); agent seats carry review
 authority but human seats hold final say on high tier. Any funded Human seat
 may veto a proposal that exists; `veto` of an id no proposal holds reverts
-(`ProposalNotFound`).
+(`ProposalNotFound`). The outgoing root cannot veto its own replacement: once
+another seated Human has voted yes on a `rotateRoot` proposal, the root's `veto`
+reverts `OutgoingRootVetoIgnored` (that Human's seat and power are checked at
+veto time, so an unseated voter no longer counts). An org whose only Human seat
+is the root keeps its veto, and every other Human's veto still works.
 
 **Defeat.** Once the voting deadline has passed, `execute` closes a proposal
 with more weight against than for as `Defeated` instead of running it. Each
 tier is defeated by the electorate that can pass it:
 
-| Tier | Passes on                         | Defeated when (after the deadline) |
-| ---- | --------------------------------- | ---------------------------------- |
-| Low  | `yesVotes >= quorumYes`           | `noVotes > yesVotes`               |
-| High | `yesHumanVotes >= quorumHumanYes` | `noHumanVotes > yesHumanVotes`     |
+| Tier | Passes on                          | Defeated when (after the deadline) |
+| ---- | ---------------------------------- | ---------------------------------- |
+| Low  | `yesVotes >= snapshot.quorum`      | `noVotes > yesVotes`               |
+| High | `yesHumanVotes >= snapshot.quorum` | `noHumanVotes > yesHumanVotes`     |
 
 Agent seats may vote on a high-tier proposal and their weight is recorded in
 `yesVotes` / `noVotes`, but it decides nothing there: it cannot defeat a
@@ -333,6 +351,11 @@ function setVotingPower(address voter, uint256 power, SeatRole role) external;  
 function admitHuman(address human, uint256 power) external;                     // governance only
 function removeHuman(address human) external;                                   // governance only
 function humanSeatCount() external view returns (uint256);
+function proposalSnapshots(uint256 proposalId) external view returns (
+    uint64 seatEpoch, bool unanimityFastPath, uint256 quorum,
+    uint256 totalVotingPower, uint256 totalHumanVotingPower);
+function seatEpoch() external view returns (uint64);
+function seatAt(address voter, uint256 epoch) external view returns (uint256 power, SeatRole role);
 ```
 
 Events: `ProposalCreated`, `Voted`, `ProposalExecuted`, `ProposalVetoed`,
@@ -374,7 +397,7 @@ that can change hands, not a permanent key.
 
 **Observer seats are not modelled.** A seat with power 0 is a revoked seat —
 `setVotingPower` coerces role `None` at zero weight, and `vote()` reverts
-`NoVotingPower`. A human who should watch without voting is an off-chain
+`NoVotingPower` on any proposal created after the revocation. A human who should watch without voting is an off-chain
 concern (workspace membership), not a chain-level seat, because the veto right
 this contract grants is derived from _funded_ human seats and a zero-weight
 veto-holder would be a contradiction.
@@ -386,6 +409,82 @@ wallet configures a 2-of-2 Safe at the wallet layer — the protocol does not ye
 model shared root custody, and pretending otherwise in the tree would be the
 dishonest version of this feature. See `SECURITY.md` for what that leaves
 exposed.
+
+### 6.2 Root rotation — replacing a lost or compromised root key
+
+The root address is not fixed at deploy. `GovernanceModule.rotateRoot(newRoot,
+rooted)` moves it in one transaction:
+
+- **the seat** — the old root's `Human` seat moves to `newRoot` with its weight,
+  or, when `newRoot` already holds a `Human` seat (a partner being promoted), is
+  simply revoked. The retired key loses its veto, its parameter admin and its
+  vote on every proposal created after the rotation. On proposals already open
+  it keeps its snapshot weight (§6.3), and the new key cannot vote on them;
+  any remaining human, the new root included, can veto them. An `Agent` seat
+  cannot become the root (`RootIsAgentSeat`).
+- **every contract in `rooted`** — each is called with `rotateRoot(newRoot)`
+  and must have this module as its governor. In a deployed org that is the
+  `OrgRegistry` (the tree's top node, and with it `EscalationRouter.resolve`'s
+  fallback authority, which reads `root()` live) and the `SessionRegistry` (the
+  direct session admin, and the issuer when the issuer was still the root). A
+  call that fails anywhere reverts the whole rotation, so the contracts never
+  disagree about who the root is.
+
+`rotateRoot` is seat admin, so it runs only as an executed proposal (or, before
+any human is seated, from the root itself), and every path to it is High tier:
+a proposal targeting the module is forced High, and so is any proposal whose
+calldata is `rotateRoot(address)` or `setIssuer(address)` on another contract
+(`RootAuthorityNotHighTier`). The human quorum, the timelock and the veto
+window all apply.
+
+`OrgRegistry.rotateRoot` accepts a fresh address or a `HumanRoot` node directly
+under the root (`InvalidRoot` otherwise). The old root's node is removed, not
+demoted, and its reports move under `newRoot`.
+
+What it does not do: a root key that is compromised **and actively used** can
+still veto its own rotation while it holds its seat — the same "a veto is a
+stop, not a recovery" property as §6.1. Rotation recovers a lost key, and a
+compromised one whose holder does not contest it in the voting window.
+
+### 6.3 Seat snapshots — a proposal is decided on the seats it was created with
+
+`propose` records, per proposal (`proposalSnapshots(id)`):
+
+| Field                   | What it fixes                                                   |
+| ----------------------- | --------------------------------------------------------------- |
+| `seatEpoch`             | the seat state votes are weighed at                             |
+| `quorum`                | the tier's effective quorum (low: all seats, high: human seats) |
+| `totalVotingPower`      | all seat weight at creation                                     |
+| `totalHumanVotingPower` | human seat weight at creation — the unanimity fast-path bar     |
+| `unanimityFastPath`     | whether unanimous human yes skips this proposal's delay         |
+
+Every seat change (`setVotingPower`, `admitHuman`, `removeHuman`,
+`rotateRoot`, the constructor's root seat) increments `seatEpoch` and pushes
+a checkpoint onto that seat's own history. `vote` weighs a ballot by
+`seatAt(voter, snapshot.seatEpoch)`, role included; `execute` gates on the
+snapshot's quorum and unanimity bar. Hence:
+
+- **A seat granted after creation cannot vote on it** — `NotSeatedAtProposal`
+  for an address that holds a seat now but held none then; `NoVotingPower` for
+  one that holds none at all.
+- **A seat re-weighted after creation votes with its snapshot weight**, and a
+  quorum, a seat or the fast-path switch changed since moves neither the
+  quorum nor the unanimity bar.
+- **A seat revoked after creation keeps its snapshot weight on it** — votes
+  already cast stand, and it may still cast one. Dropping its votes instead
+  would let seat admin (the root, for agent seats) move the tally of an open
+  proposal — exactly what the snapshot exists to prevent — and would leave the
+  snapshot totals counting weight that can no longer vote. A revoked seat
+  cannot vote on any proposal created after the revocation.
+- **The veto is not snapshotted.** It is the live safety valve: whoever is a
+  funded Human seat when it is used holds it, so a removed human loses it at
+  once and a newly admitted one gains it on proposals already open.
+
+Gas stays bounded: `propose` writes one fixed-size snapshot, each seat change
+pushes one checkpoint, and `seatAt` reads the newest checkpoint first and
+otherwise binary-searches that one seat's history. Nothing iterates the
+electorate, which the module does not enumerate. `effectiveQuorumYes` /
+`effectiveQuorumHumanYes` remain as the bars a proposal created now would get.
 
 ## 7. SessionRegistry — bounded, expiring authority
 
@@ -399,7 +498,12 @@ function issue(address agent, address key, uint64 expiresAt, bytes32 scopesHash,
                uint256 maxValue, address allowedTarget) external returns (uint256);        // issuer
 function issueScoped(address agent, address key, uint64 expiresAt, bytes32 scopesHash,
                      uint256 maxValue, address[] calldata allowedTargets) external returns (uint256);
-function revoke(uint256 sessionId) external;                    // root or issuer
+function issueScopedTimedBudget(/* issueScopedTimed args */, uint256 maxTotalValue)
+    external returns (uint256);                                 // 0 = no lifetime ceiling
+function remainingValue(address agent, address key) external view returns (uint256);
+function revoke(uint256 sessionId) external;                    // root, issuer or governor
+function setIssuer(address issuer) external;                    // root or governor
+function rotateRoot(address newRoot) external;                  // governor (root before one is bound)
 function isKeyValid(address agent, address key) external view returns (bool);
 function isTargetAllowed(address agent, address key, address target) external view returns (bool);
 function allowedTargetsOf(uint256 sessionId) external view returns (address[] memory);
@@ -413,9 +517,20 @@ only the _first_ pinned target, never `address(0)`, so a consumer that checks
 just `keyLimits` denies the extra targets instead of allowing everything —
 **fail-closed by construction**.
 
+**The issuer acts for agents only.** The contract is constructed with the
+`OrgRegistry`. When the caller is not the root, `issue*` requires `agent` to be
+an existing, active `ManagerAgent` or `WorkerAgent` node (`IssuerAgentNotEligible`
+otherwise), so a compromised issuer cannot mint a key that proposes as the root
+or a peer human. The issuer may also only `revoke`, or supersede by re-issuing the
+same key binding, sessions it issued itself (`issuedBy(sessionId)`); the root can
+revoke any.
+
 Events: `SessionIssued`, `SessionTargetsPinned` (when >1 target),
-`SessionRevoked`. Root revocation never depends on the issuer — the root key
-can always kill a session.
+`SessionRevoked`, `IssuerUpdated`, `GovernorUpdated`, `RootRotated`. Root
+revocation never depends on the issuer — the root key can always kill a
+session. Once a governor is bound (a deployed org binds the GovernanceModule),
+governance can also revoke any session and replace a compromised issuer without
+the root's signature; naming an issuer through a proposal is always High tier.
 
 ## 8. Event taxonomy (audit trail)
 
@@ -428,7 +543,7 @@ Postgres (`orchestrator_audit_events`), which dashboards and monitors read.
 | Payroll    | `GrantUpdated`, `EpochRun` (surfaced as `AllowanceStreamed`)                         |
 | Governance | `ProposalCreated`, `Voted`, `ProposalExecuted`, `ProposalVetoed`, `ProposalDefeated` |
 | Sessions   | `SessionIssued`, `SessionRevoked`                                                    |
-| Structure  | `NodeAdded`, `NodeRemoved`, `NodeReparented`, `NodeActiveUpdated`                    |
+| Structure  | `NodeAdded`, `NodeRemoved`, `NodeReparented`, `NodeActiveUpdated`, `RootRotated`     |
 
 ## 9. Conformance
 
@@ -443,7 +558,7 @@ An implementation conforms to LaCrew v0.1 if:
 4. constitutional actions execute only through the governance tiers above,
    with high-tier human final say and veto;
 5. off-chain actors sign with registry-issued session keys bounded by
-   `expiresAt`, `maxValue`, and `allowedTarget`.
+   `expiresAt`, `maxValue`, `allowedTarget` and, when set, `maxTotalValue`.
 
 Security process: see [`SECURITY.md`](./SECURITY.md). Threat notes:
 [`apps/docs/content/protocol/security.md`](./apps/docs/content/protocol/security.md).

@@ -6,7 +6,7 @@
 import { KIND, MAX_UINT256, USDC, scenario, type Scenario } from "../scenario.js";
 
 export const treasuryScenarios: Scenario[] = [
-  scenario("epochs stream grants, and an unspent allowance carries over", (b) => {
+  scenario("epochs stream grants, and an idle allowance is capped at one grant", (b) => {
     b.call("root", "@registry", "addNode", ["manager", KIND.manager, "root"]);
     b.call("root", "@registry", "addNode", ["worker", KIND.worker, "manager"]);
     b.call("root", "@whitelist", "setAllowed", ["target", true]);
@@ -25,32 +25,54 @@ export const treasuryScenarios: Scenario[] = [
       treasury: { total: 1_000n * USDC, reserved: 250n * USDC, liquid: 750n * USDC },
     });
 
+    // The worker spends 30 of its 200; the next epoch tops it back up to one grant, and
+    // the manager, who spent nothing, is not streamed again.
     b.allow("worker", "worker", "target", 30n * USDC);
     b.call("root", "@streamer", "runNextEpoch");
     b.expect(
       {
         epoch: 2,
-        allowance: { worker: 370n * USDC, manager: 100n * USDC },
-        treasury: { total: 970n * USDC, reserved: 470n * USDC, liquid: 500n * USDC },
+        allowance: { worker: 200n * USDC, manager: 50n * USDC },
+        treasury: { total: 970n * USDC, reserved: 250n * USDC, liquid: 720n * USDC },
       },
-      "what the worker did not spend is still its own",
+      "a spend is refilled to one grant, and idle epochs bank nothing more",
     );
 
-    // An explicit epoch id runs once, and moves the counter forward but never back.
-    b.reverts("EpochAlreadyRun", "root", "@streamer", "runEpoch", [2n]);
-    b.call("root", "@streamer", "runEpoch", [5n]);
-    b.expect({ epoch: 5 });
-    b.call("root", "@streamer", "runEpoch", [3n]);
+    b.call("root", "@streamer", "runNextEpoch");
+    b.call("root", "@streamer", "runNextEpoch");
     b.expect({
-      epoch: 5,
-      allowance: { worker: 770n * USDC, manager: 200n * USDC },
-      treasury: { reserved: 970n * USDC, liquid: 0n },
+      epoch: 4,
+      allowance: { worker: 200n * USDC, manager: 50n * USDC },
+      treasury: { reserved: 250n * USDC, liquid: 720n * USDC },
     });
-
-    // One grant the treasury cannot cover refuses the whole epoch.
-    b.reverts("InsufficientTreasury", "root", "@streamer", "runNextEpoch", [], "Treasury");
-    b.expect({ epoch: 5, allowance: { worker: 770n * USDC } });
   }),
+
+  scenario(
+    "epochs unlock one at a time on the clock, never ahead of it",
+    (b) => {
+      b.call("root", "@registry", "addNode", ["worker", KIND.worker, "root"]);
+      b.fund(1_000n * USDC);
+      b.call("root", "@streamer", "setGrant", ["worker", 10n * USDC]);
+      b.reverts("EpochNotReady", "root", "@streamer", "runNextEpoch");
+      b.expect({ epoch: 0 });
+      b.warp(1_250);
+      b.call("root", "@streamer", "runNextEpoch");
+      b.expect({ epoch: 1, allowance: { worker: 10n * USDC } });
+      // The next epoch unlocks a full period after the last, however fast it is asked for.
+      b.reverts("EpochNotReady", "root", "@streamer", "runNextEpoch");
+      b.warp(1_000);
+      b.call("root", "@streamer", "runNextEpoch");
+      b.expect({ epoch: 2, allowance: { worker: 10n * USDC } });
+      // Time passing does not run epochs by itself: a backlog is drained one call at a time.
+      b.warp(2_000);
+      b.call("root", "@streamer", "runNextEpoch");
+      b.call("root", "@streamer", "runNextEpoch");
+      b.reverts("EpochNotReady", "root", "@streamer", "runNextEpoch");
+      b.expect({ epoch: 4, allowance: { worker: 10n * USDC } });
+    },
+    // Periods far wider than the few seconds the deployment itself takes on a chain.
+    { epoch: { startOffset: 2_000n, duration: 1_000n } },
+  ),
 
   scenario("the grant schedule and the streamer's own authority", (b) => {
     b.call("root", "@registry", "addNode", ["worker", KIND.worker, "root"]);
@@ -76,8 +98,7 @@ export const treasuryScenarios: Scenario[] = [
     for (const fn of ["runNextEpoch"] as const) {
       b.reverts("NotOperator", "stranger", "@streamer", fn);
     }
-    b.reverts("NotOperator", "stranger", "@streamer", "runEpoch", [9n]);
-    b.reverts("NotOperator", "stranger", "@streamer", "setOperator", ["stranger"]);
+    b.reverts("NotAuthorized", "stranger", "@streamer", "setOperator", ["stranger"]);
     b.reverts("NotOperator", "stranger", "@streamer", "setGovernor", ["@gov"]);
     b.reverts("ZeroAddress", "root", "@streamer", "setOperator", ["zero"]);
     b.reverts("ZeroAddress", "root", "@streamer", "setGovernor", ["zero"]);
@@ -91,6 +112,32 @@ export const treasuryScenarios: Scenario[] = [
     b.call("human2", "@streamer", "setGrant", ["worker", 3n]);
     b.reverts("NotOperator", "human2", "@streamer", "runNextEpoch");
     b.expect({ grants: { manager: 10n, worker2: 20n, worker: 3n } });
+    // The governor can also replace the operator (a compromised key is rotated out
+    // by governance); the replaced operator is then refused.
+    b.reverts("ZeroAddress", "human2", "@streamer", "setOperator", ["zero"]);
+    b.call("human2", "@streamer", "setOperator", ["manager2"], { events: ["OperatorUpdated"] });
+    b.reverts("NotAuthorized", "operator2", "@streamer", "setOperator", ["operator2"]);
+    b.reverts("NotOperator", "operator2", "@streamer", "runNextEpoch");
+
+    // A hand-over is two steps. Neither the operator nor a stranger names a successor, and
+    // naming another replaces the first.
+    b.reverts("NotAuthorized", "operator2", "@streamer", "setPendingGovernor", ["root"]);
+    b.reverts("NotAuthorized", "stranger", "@streamer", "setPendingGovernor", ["stranger"]);
+    b.call("human2", "@streamer", "setPendingGovernor", ["stranger"], {
+      events: ["PendingGovernorUpdated"],
+    });
+    b.call("human2", "@streamer", "setPendingGovernor", ["root"], {
+      events: ["PendingGovernorUpdated"],
+    });
+    b.reverts("NotPendingGovernor", "stranger", "@streamer", "acceptGovernor", []);
+    b.reverts("NotPendingGovernor", "human2", "@streamer", "acceptGovernor", []);
+    // Until acceptance the old governor keeps its grant power and the pending one has none.
+    b.call("human2", "@streamer", "setGrant", ["worker", 4n]);
+    b.reverts("NotAuthorized", "root", "@streamer", "setGrant", ["worker", 5n]);
+    b.call("root", "@streamer", "acceptGovernor", [], { events: ["GovernorUpdated"] });
+    b.reverts("NotAuthorized", "human2", "@streamer", "setGrant", ["worker", 5n]);
+    b.call("root", "@streamer", "setGrant", ["worker", 5n]);
+    b.reverts("NotPendingGovernor", "root", "@streamer", "acceptGovernor", []);
   }),
 
   scenario("the treasury's authority and both ways it pays out", (b) => {
@@ -180,6 +227,27 @@ export const treasuryScenarios: Scenario[] = [
     b.reverts("NotAuthorized", "root", "@treasury", "setSpender", ["stranger"]);
     b.call("human2", "@treasury", "setSpender", ["@router"]);
     b.call("human2", "@treasury", "streamAllowance", ["worker", 1n, 9n]);
+
+    // The bind is once, and a hand-over is two steps: only the governor names a pending
+    // one, naming another replaces the first, and the pending one holds nothing until it
+    // accepts.
+    b.reverts("GovernorAlreadySet", "root", "@treasury", "setGovernor", ["root"]);
+    b.reverts("GovernorAlreadySet", "human2", "@treasury", "setGovernor", ["root"]);
+    b.reverts("NotAuthorized", "root", "@treasury", "setPendingGovernor", ["root"]);
+    b.call("human2", "@treasury", "setPendingGovernor", ["stranger"], {
+      events: ["PendingGovernorUpdated"],
+    });
+    b.call("human2", "@treasury", "setPendingGovernor", ["root"], {
+      events: ["PendingGovernorUpdated"],
+    });
+    b.reverts("NotAuthorized", "root", "@treasury", "setSpender", ["stranger"]);
+    b.reverts("NotPendingGovernor", "stranger", "@treasury", "acceptGovernor", []);
+    b.reverts("NotPendingGovernor", "human2", "@treasury", "acceptGovernor", []);
+    b.call("human2", "@treasury", "setSpender", ["@router"]);
+    b.call("root", "@treasury", "acceptGovernor", [], { events: ["GovernorUpdated"] });
+    b.reverts("NotAuthorized", "human2", "@treasury", "setSpender", ["@router"]);
+    b.call("root", "@treasury", "setSpender", ["@router"]);
+    b.reverts("NotPendingGovernor", "root", "@treasury", "acceptGovernor", []);
   }),
 
   scenario("the spend token: minting, transfers and allowances", (b) => {

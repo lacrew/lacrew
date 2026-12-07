@@ -24,7 +24,15 @@ import {
   crewOrg,
 } from "./testkit.test.js";
 import * as token from "./token.js";
-import { MAX_UINT256, ONE_DAY, SimRevert, ZERO_ADDRESS, type Address, type Hex } from "./types.js";
+import {
+  EVM_REVERT,
+  MAX_UINT256,
+  ONE_DAY,
+  SimRevert,
+  ZERO_ADDRESS,
+  type Address,
+  type Hex,
+} from "./types.js";
 import { allocateAddress, inertEnv, type Ctx, type World } from "./world.js";
 
 const HOUR = 3_600n;
@@ -142,7 +150,7 @@ describe("kernel EscalationRouter: propose", () => {
     assert.deepEqual(sim.eventNames(mark), ["ActionExecuted"]);
   });
 
-  it("calls the target with the intent's calldata and reports whether it succeeded", () => {
+  it("calls the target with the intent's calldata and reverts the action when it fails", () => {
     const sim = crewOrg();
     const seen: Array<{ sender: Address; target: Address; data: Hex }> = [];
     sim.env = {
@@ -162,11 +170,27 @@ describe("kernel EscalationRouter: propose", () => {
     ]);
     assert.equal(sim.lastEvent("ActionExecuted").args.callOk, true);
 
-    sim.send(WORKER, propose(10n * USDC, TARGET, "0xdead"));
-    assert.equal(sim.lastEvent("ActionExecuted").args.callOk, false);
-    // Neither call pulled anything, so neither cost the agent anything.
+    // A failing call reverts the whole action with the target's error: the
+    // spend is rolled back with it, so no funds reach a target that never acted.
+    const mark = sim.events.length;
+    sim.reverts("Nope", WORKER, propose(10n * USDC, TARGET, "0xdead"));
+    assert.equal(sim.events.length, mark);
+    // The successful call pulled nothing, so it cost the agent nothing either.
     assert.equal(allowanceOf(sim, WORKER), 200n * USDC);
     assert.equal(sim.world.treasury.totalReserved, 200n * USDC);
+  });
+
+  it("reports a call that reverts without data as ActionCallFailed", () => {
+    const sim = crewOrg();
+    sim.env = {
+      ...inertEnv,
+      dispatch() {
+        throw new SimRevert(EVM_REVERT);
+      },
+    };
+    const err = sim.reverts("ActionCallFailed", WORKER, propose(10n * USDC, TARGET, "0x1234"));
+    assert.deepEqual(err.args, { target: TARGET });
+    assert.equal(allowanceOf(sim, WORKER), 200n * USDC);
   });
 });
 
@@ -205,13 +229,15 @@ describe("kernel EscalationRouter: pull settlement", () => {
     assert.equal(allowance(sim.world.addresses.treasury), 0n);
   });
 
-  it("a target cannot pull more than the value", () => {
+  it("a target cannot pull more than the value: the action reverts", () => {
     const sim = crewOrg();
     sim.env = pulling(11n * USDC);
-    sim.send(WORKER, propose(10n * USDC, TARGET, "0x1234"));
-    assert.equal(sim.lastEvent("ActionExecuted").args.callOk, false);
+    const mark = sim.events.length;
+    sim.reverts("ERC20InsufficientAllowance", WORKER, propose(10n * USDC, TARGET, "0x1234"));
+    assert.equal(sim.events.length, mark);
     assert.equal(balanceOf(sim, TARGET), 0n);
     assert.equal(allowanceOf(sim, WORKER), 200n * USDC);
+    assert.equal(sim.world.treasury.totalReserved, 200n * USDC);
   });
 
   it("a payment without calldata is still pushed", () => {
@@ -376,10 +402,24 @@ describe("kernel EscalationRouter: sessions", () => {
     sim.reverts("RateLimitExceeded", KEY, propose(1n));
   });
 
-  it("with no session registry wired, anyone may propose for an agent", () => {
+  it("with no session registry wired, a stranger cannot propose for an agent", () => {
     const sim = crewOrg();
-    sim.send(ROOT, (ctx) => escalationRouter.setSessionRegistry(ctx, ZERO_ADDRESS));
-    assert.equal(sim.send(STRANGER, propose(1n)).verdict, Verdict.ALLOW);
+    // A router whose registry was never wired (the on-chain constructor leaves it zero).
+    sim.world.escalationRouter.sessionRegistry = ZERO_ADDRESS;
+    sim.reverts("SessionRegistryNotSet", STRANGER, propose(1n));
+    assert.equal(sim.world.escalationRouter.nextIntentId, 1n);
+    // The agent acting for itself still needs no session.
+    assert.equal(sim.send(WORKER, propose(1n)).verdict, Verdict.ALLOW);
+  });
+
+  it("refuses to clear the session registry", () => {
+    const sim = crewOrg();
+    const wired = sim.world.escalationRouter.sessionRegistry;
+    sim.reverts("ZeroAddress", ROOT, (ctx) =>
+      escalationRouter.setSessionRegistry(ctx, ZERO_ADDRESS),
+    );
+    assert.equal(sim.world.escalationRouter.sessionRegistry, wired);
+    sim.reverts("InvalidSession", STRANGER, propose(1n));
   });
 });
 
@@ -507,7 +547,7 @@ describe("kernel EscalationRouter: resolve", () => {
 
   it("the root resolves in place of a deactivated or removed approver, and nobody else", () => {
     const sim = crewOrg();
-    secondEpoch(sim);
+    secondEpoch(sim, 500n * USDC);
     sim.send(WORKER, propose(75n * USDC));
     sim.send(WORKER, propose(250n * USDC));
     sim.send(ROOT, (ctx) => orgRegistry.setActive(ctx, MANAGER, false));
@@ -544,7 +584,9 @@ describe("kernel EscalationRouter: resolve", () => {
 });
 
 /** Run a second epoch so the worker holds enough for a 250-unit intent. */
-function secondEpoch(sim: Sim): void {
+/** Raise the worker's grant and run the next epoch, topping its allowance up to that grant. */
+function secondEpoch(sim: Sim, grant = 400n * USDC): void {
+  sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, WORKER, grant));
   sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
 }
 
@@ -571,7 +613,12 @@ describe("kernel EscalationRouter: wiring", () => {
     sim.reverts("ZeroAddress", STRANGER, (ctx) => escalationRouter.setGovernor(ctx, ZERO_ADDRESS));
 
     sim.send(ROOT, (ctx) => escalationRouter.setGovernor(ctx, governor));
-    for (const set of setters) sim.reverts("NotAuthorized", ROOT, set);
+    for (const set of setters.slice(0, -1)) sim.reverts("NotAuthorized", ROOT, set);
+    // The bind is once: a second one reverts for the deployer and the governor alike.
+    sim.reverts("GovernorAlreadySet", ROOT, (ctx) => escalationRouter.setGovernor(ctx, governor));
+    sim.reverts("GovernorAlreadySet", governor, (ctx) =>
+      escalationRouter.setGovernor(ctx, governor),
+    );
     sim.send(governor, (ctx) => escalationRouter.setNodePolicy(ctx, WORKER, TARGET));
     assert.equal(sim.world.escalationRouter.policyOf[WORKER], TARGET);
     assert.deepEqual(sim.lastEvent("NodePolicyUpdated").args, {

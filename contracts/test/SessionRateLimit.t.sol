@@ -49,7 +49,7 @@ contract SessionRateLimitTest is Test {
         PolicyStack stack = new PolicyStack(modules);
 
         router = new EscalationRouter(address(registry), address(stack));
-        sessions = new SessionRegistry(root);
+        sessions = new SessionRegistry(root, address(registry));
         router.setSessionRegistry(address(sessions));
         // Without this the registry no-ops recordProposal; the rate limit is
         // opt-in exactly as session enforcement is opt-in on the router.
@@ -125,7 +125,7 @@ contract SessionRateLimitTest is Test {
         _issueRateLimited(2, 1 hours);
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(SessionRegistry.NotAuthorized.selector, stranger));
-        sessions.recordProposal(worker, sessionKey);
+        sessions.recordProposal(worker, sessionKey, 0);
     }
 
     function test_invalidRateLimitRejectedAtIssue() public {

@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {SessionWiring} from "./utils/SessionWiring.sol";
 import {OrgRegistry} from "../src/OrgRegistry.sol";
 import {EscalationRouter} from "../src/EscalationRouter.sol";
 import {SpendCapPolicy} from "../src/policies/SpendCapPolicy.sol";
@@ -14,7 +15,7 @@ import {IPolicyModule, Verdict} from "../src/interfaces/IPolicyModule.sol";
 /// A node bound to its own RateLimitPolicy needs its executed actions counted
 /// in that module's windows — the global recorder never sees them, so without
 /// the per-node recorder a custom rate limit would silently never trip.
-contract PerNodeRateRecorderTest is Test {
+contract PerNodeRateRecorderTest is SessionWiring {
     address internal root = makeAddr("root");
     address internal manager = makeAddr("manager");
     address internal worker = makeAddr("worker");
@@ -26,6 +27,7 @@ contract PerNodeRateRecorderTest is Test {
     EscalationRouter internal router;
     PolicyStack internal defaultStack;
     PolicyStack internal customStack;
+    WhitelistPolicy internal whitelist;
 
     function setUp() public {
         registry = new OrgRegistry(root);
@@ -34,7 +36,7 @@ contract PerNodeRateRecorderTest is Test {
         vm.prank(root);
         registry.addNode(worker, IOrgRegistry.NodeKind.WorkerAgent, manager);
 
-        WhitelistPolicy whitelist = new WhitelistPolicy();
+        whitelist = new WhitelistPolicy();
         whitelist.setAllowed(goodTarget, true);
         SpendCapPolicy spendCap = new SpendCapPolicy(100 ether);
 
@@ -54,6 +56,12 @@ contract PerNodeRateRecorderTest is Test {
         customStack = new PolicyStack(customMods);
 
         router = new EscalationRouter(address(registry), address(defaultStack));
+        {
+            address[] memory agents_ = new address[](2);
+            agents_[0] = manager;
+            agents_[1] = worker;
+            _wireSessions(router, registry, root, agents_);
+        }
         router.setRateRecorder(address(globalRate));
         globalRate.setRecorder(address(router));
         customRate.setRecorder(address(router));
@@ -118,5 +126,40 @@ contract PerNodeRateRecorderTest is Test {
     function test_zeroNodeReverts() public {
         vm.expectRevert(EscalationRouter.ZeroAddress.selector);
         router.setNodeRateRecorder(address(0), address(customRate));
+    }
+
+    /// Another node's bound recorder trusts the router as msg.sender. A policy that allows the
+    /// target must not let an agent push that node into ESCALATE with record(victim).
+    function test_otherNodesBoundRecorderIsAProtectedTarget() public {
+        whitelist.setAllowed(address(customRate), true);
+        bytes memory poke = abi.encodeCall(RateLimitPolicy.record, (worker));
+
+        vm.expectRevert(abi.encodeWithSelector(EscalationRouter.ProtectedTarget.selector, address(customRate)));
+        router.propose(manager, address(customRate), 0, poke);
+
+        // Nothing was counted against the victim.
+        (, uint32 count) = customRate.windows(worker);
+        assertEq(count, 0);
+        (, Verdict v) = router.propose(worker, goodTarget, 1 ether, "");
+        assertEq(uint8(v), uint8(Verdict.ALLOW));
+    }
+
+    function test_protectionFollowsRebindingAndSharedRecorders() public {
+        assertTrue(router.isBoundRecorder(address(customRate)));
+        assertTrue(router.isBoundRecorder(address(globalRate)));
+
+        // Shared by a second node: clearing one binding keeps it protected.
+        router.setNodeRateRecorder(manager, address(customRate));
+        router.setNodeRateRecorder(worker, address(0));
+        assertTrue(router.isBoundRecorder(address(customRate)));
+
+        // Last binding gone: no longer protected.
+        router.setNodeRateRecorder(manager, address(0));
+        assertFalse(router.isBoundRecorder(address(customRate)));
+
+        // Rebinding the global recorder moves the protection.
+        router.setRateRecorder(address(customRate));
+        assertFalse(router.isBoundRecorder(address(globalRate)));
+        assertTrue(router.isBoundRecorder(address(customRate)));
     }
 }

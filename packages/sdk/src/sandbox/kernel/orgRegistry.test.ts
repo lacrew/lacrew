@@ -82,10 +82,36 @@ describe("kernel OrgRegistry", () => {
 
     sim.send(ROOT, (ctx) => orgRegistry.setGovernor(ctx, GOVERNOR));
     sim.reverts("NotAuthorized", ROOT, (ctx) => orgRegistry.addNode(ctx, A, 2, ROOT));
-    sim.reverts("NotAuthorized", ROOT, (ctx) => orgRegistry.setGovernor(ctx, ROOT));
+    sim.reverts("GovernorAlreadySet", ROOT, (ctx) => orgRegistry.setGovernor(ctx, ROOT));
+    sim.reverts("GovernorAlreadySet", GOVERNOR, (ctx) => orgRegistry.setGovernor(ctx, ROOT));
     sim.send(GOVERNOR, (ctx) => orgRegistry.addNode(ctx, A, 2, ROOT));
-    sim.send(GOVERNOR, (ctx) => orgRegistry.setGovernor(ctx, ROOT));
+    assert.deepEqual(sim.lastEvent("NodeAdded").args.account, A);
+  });
+
+  it("hands the governor over in two steps", () => {
+    const sim = registry();
+    sim.reverts("NotAuthorized", ROOT, (ctx) => orgRegistry.setPendingGovernor(ctx, STRANGER));
+    sim.send(ROOT, (ctx) => orgRegistry.setGovernor(ctx, GOVERNOR));
+    assert.deepEqual(sim.lastEvent("GovernorUpdated").args, { governor: GOVERNOR });
+
+    // Only the governor names a successor; naming another replaces the first.
+    sim.reverts("NotAuthorized", STRANGER, (ctx) => orgRegistry.setPendingGovernor(ctx, STRANGER));
+    sim.send(GOVERNOR, (ctx) => orgRegistry.setPendingGovernor(ctx, STRANGER));
+    assert.deepEqual(sim.lastEvent("PendingGovernorUpdated").args, { pendingGovernor: STRANGER });
+    sim.send(GOVERNOR, (ctx) => orgRegistry.setPendingGovernor(ctx, ROOT));
+
+    // The pending one holds nothing until it accepts; the governor keeps everything.
+    sim.reverts("NotAuthorized", ROOT, (ctx) => orgRegistry.addNode(ctx, A, 2, ROOT));
+    sim.reverts("NotPendingGovernor", STRANGER, (ctx) => orgRegistry.acceptGovernor(ctx));
+    sim.reverts("NotPendingGovernor", GOVERNOR, (ctx) => orgRegistry.acceptGovernor(ctx));
+    sim.send(GOVERNOR, (ctx) => orgRegistry.addNode(ctx, A, 2, ROOT));
+
+    sim.send(ROOT, (ctx) => orgRegistry.acceptGovernor(ctx));
+    assert.deepEqual(sim.lastEvent("GovernorUpdated").args, { governor: ROOT });
     assert.equal(sim.world.orgRegistry.governor, ROOT);
+    assert.equal(sim.world.orgRegistry.pendingGovernor, ZERO_ADDRESS);
+    sim.reverts("NotAuthorized", GOVERNOR, (ctx) => orgRegistry.addNode(ctx, B, 2, ROOT));
+    sim.reverts("NotPendingGovernor", ROOT, (ctx) => orgRegistry.acceptGovernor(ctx));
   });
 
   it("rejects a duplicate node and an unknown parent", () => {
@@ -182,5 +208,120 @@ describe("kernel OrgRegistry", () => {
       sim.read((ctx) => orgRegistry.getChildren(ctx, ROOT)),
       [],
     );
+  });
+
+  describe("fan-out cap (MAX_CHILDREN)", () => {
+    const MAX = 100;
+    const seat = (i: number) => `0x${(0x1000 + i).toString(16).padStart(40, "0")}` as Address;
+
+    /** A registry whose root has `n` workers (seat(0..n-1)). */
+    function fanOut(n: number): Sim {
+      const sim = registry();
+      for (let i = 0; i < n; i++) {
+        sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, seat(i), NodeKind.WorkerAgent, ROOT));
+      }
+      return sim;
+    }
+
+    it("addNode refuses the 101st child with TooManyChildren(parent)", () => {
+      const sim = fanOut(MAX);
+      sim.reverts("TooManyChildren", ROOT, (ctx) =>
+        orgRegistry.addNode(ctx, A, NodeKind.WorkerAgent, ROOT),
+      );
+      assert.equal(sim.read((ctx) => orgRegistry.getChildren(ctx, ROOT)).length, MAX);
+      // The cap is per parent: another parent still takes a report.
+      sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, A, NodeKind.WorkerAgent, seat(0)));
+    });
+
+    it("names the parent in the error", () => {
+      const sim = fanOut(MAX);
+      assert.throws(
+        () => sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, A, NodeKind.WorkerAgent, ROOT)),
+        { errorName: "TooManyChildren", args: { parent: ROOT } },
+      );
+    });
+
+    it("removeNode refuses when the parent would end up over the cap", () => {
+      // root: 99 workers + manager; manager: 2 reports. Removing manager leaves 99 + 2 = 101.
+      const sim = fanOut(MAX - 1);
+      sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, MANAGER, NodeKind.ManagerAgent, ROOT));
+      sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, A, NodeKind.WorkerAgent, MANAGER));
+      sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, B, NodeKind.WorkerAgent, MANAGER));
+      sim.reverts("TooManyChildren", ROOT, (ctx) => orgRegistry.removeNode(ctx, MANAGER));
+      // Nothing moved.
+      assert.equal(sim.read((ctx) => orgRegistry.getChildren(ctx, ROOT)).length, MAX);
+      assert.deepEqual(
+        sim.read((ctx) => orgRegistry.getChildren(ctx, MANAGER)),
+        [A, B],
+      );
+      // One report fewer lands exactly on the cap and is allowed.
+      sim.send(ROOT, (ctx) => orgRegistry.removeNode(ctx, B));
+      sim.send(ROOT, (ctx) => orgRegistry.removeNode(ctx, MANAGER));
+      assert.equal(sim.read((ctx) => orgRegistry.getChildren(ctx, ROOT)).length, MAX);
+    });
+
+    it("reparent refuses a full new parent, and allows a no-op move onto it", () => {
+      const sim = fanOut(MAX);
+      sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, MANAGER, NodeKind.ManagerAgent, seat(0)));
+      sim.reverts("TooManyChildren", ROOT, (ctx) => orgRegistry.reparent(ctx, MANAGER, ROOT));
+      // Already a child of its parent: nothing to move, so the cap is not consulted.
+      sim.send(ROOT, (ctx) => orgRegistry.reparent(ctx, seat(1), ROOT));
+      // Room opens once a seat leaves.
+      sim.send(ROOT, (ctx) => orgRegistry.removeNode(ctx, seat(2)));
+      sim.send(ROOT, (ctx) => orgRegistry.reparent(ctx, MANAGER, ROOT));
+    });
+  });
+
+  describe("depth cap (MAX_DEPTH)", () => {
+    const MAX_DEPTH = 32;
+    const seat = (i: number) => `0x${(0x3000 + i).toString(16).padStart(40, "0")}` as Address;
+
+    /** A chain seat(1) .. seat(n), seat(1) under the root: seat(i) sits at depth i. */
+    function chain(n: number): Sim {
+      const sim = registry();
+      for (let i = 1; i <= n; i++) {
+        sim.send(ROOT, (ctx) =>
+          orgRegistry.addNode(ctx, seat(i), NodeKind.ManagerAgent, i === 1 ? ROOT : seat(i - 1)),
+        );
+      }
+      return sim;
+    }
+
+    it("addNode refuses a seat below depth 32 with MaxDepthExceeded(account)", () => {
+      const sim = chain(MAX_DEPTH);
+      assert.throws(
+        () => sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, A, NodeKind.WorkerAgent, seat(32))),
+        { errorName: "MaxDepthExceeded", args: { account: A } },
+      );
+      assert.equal(sim.read((ctx) => orgRegistry.getChildren(ctx, seat(32))).length, 0);
+      // Depth 32 itself is allowed: the parent one level up still takes a report.
+      sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, A, NodeKind.WorkerAgent, seat(31)));
+    });
+
+    it("reparent refuses a move that leaves any seat of the subtree past depth 32", () => {
+      const sim = chain(MAX_DEPTH - 2);
+      sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, A, NodeKind.ManagerAgent, ROOT));
+      sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, B, NodeKind.ManagerAgent, A));
+      sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, C, NodeKind.ManagerAgent, B));
+      // Under seat(30): A 31, B 32, C 33. Refused, naming the moved account.
+      assert.throws(() => sim.send(ROOT, (ctx) => orgRegistry.reparent(ctx, A, seat(30))), {
+        errorName: "MaxDepthExceeded",
+        args: { account: A },
+      });
+      assert.equal(sim.read((ctx) => orgRegistry.getNode(ctx, A)).parent, ROOT);
+      // One level up: C lands exactly on 32.
+      sim.send(ROOT, (ctx) => orgRegistry.reparent(ctx, A, seat(29)));
+      // addNode agrees: nothing goes below depth 32.
+      assert.throws(
+        () => sim.send(ROOT, (ctx) => orgRegistry.addNode(ctx, WORKER, NodeKind.WorkerAgent, C)),
+        { errorName: "MaxDepthExceeded", args: { account: WORKER } },
+      );
+    });
+
+    it("reparent up the tree, or a no-op move, is never refused", () => {
+      const sim = chain(MAX_DEPTH);
+      sim.send(ROOT, (ctx) => orgRegistry.reparent(ctx, seat(MAX_DEPTH), seat(MAX_DEPTH - 1)));
+      sim.send(ROOT, (ctx) => orgRegistry.reparent(ctx, seat(27), ROOT));
+    });
   });
 });

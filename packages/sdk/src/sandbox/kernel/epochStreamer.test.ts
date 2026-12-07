@@ -42,47 +42,63 @@ describe("kernel EpochStreamer", () => {
     });
   });
 
-  it("carries an unspent allowance over into the next epoch", () => {
+  it("does not stack an idle allowance past one grant; the excess stays liquid", () => {
     const sim = funded();
     sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, WORKER, 200n * USDC));
     sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
     sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
-    assert.equal(allowanceOf(sim, WORKER), 400n * USDC);
+    assert.equal(allowanceOf(sim, WORKER), 200n * USDC);
     assert.equal(sim.world.epochStreamer.currentEpoch, 2n);
     assert.equal(
       sim.read((ctx) => treasury.liquidBalance(ctx)),
-      600n * USDC,
+      800n * USDC,
     );
   });
 
-  it("refuses an epoch id that already ran, and an empty schedule", () => {
+  it("tops up only the shortfall below the grant", () => {
+    const sim = funded();
+    sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, WORKER, 200n * USDC));
+    sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
+    sim.send(ROOT, (ctx) => treasury.revokeAllowance(ctx, WORKER, 30n * USDC));
+    assert.equal(allowanceOf(sim, WORKER), 170n * USDC);
+    sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
+    assert.equal(allowanceOf(sim, WORKER), 200n * USDC);
+    assert.equal(sim.world.epochStreamer.currentEpoch, 2n);
+  });
+
+  it("refuses an empty schedule", () => {
     const sim = funded();
     sim.reverts("EmptySchedule", ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
-    sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, WORKER, 1n));
-    sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
-    const err = sim.reverts("EpochAlreadyRun", ROOT, (ctx) => epochStreamer.runEpoch(ctx, 1n));
-    assert.deepEqual(err.args, { epoch: 1n });
   });
 
-  it("an explicit epoch id moves the counter forward, never back", () => {
-    const sim = funded();
+  it("holds an epoch until its unlock time, and drains a backlog one epoch per call", () => {
+    const sim = bootstrapOrg({ epoch: { startOffset: 100n, duration: 10n } });
+    fund(sim, 1_000n * USDC);
     sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, WORKER, 1n));
-    sim.send(ROOT, (ctx) => epochStreamer.runEpoch(ctx, 5n));
-    assert.equal(sim.world.epochStreamer.currentEpoch, 5n);
-    sim.send(ROOT, (ctx) => epochStreamer.runEpoch(ctx, 3n));
-    assert.equal(sim.world.epochStreamer.currentEpoch, 5n);
-    assert.equal(
-      sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx)),
-      6n,
-    );
-    assert.equal(allowanceOf(sim, WORKER), 3n);
+
+    const early = sim.reverts("EpochNotReady", ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
+    assert.deepEqual(early.args, { epoch: 1n, unlockTime: sim.now + 100n });
+
+    sim.warp(125n); // epochs 1, 2 and 3 have unlocked
+    for (const n of [1n, 2n, 3n]) {
+      assert.equal(
+        sim.send(ROOT, (ctx) => epochStreamer.runNextEpoch(ctx)),
+        n,
+      );
+    }
+    const err = sim.reverts("EpochNotReady", ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
+    assert.equal(err.args.epoch, 4n);
+    assert.equal(sim.world.epochStreamer.currentEpoch, 3n);
+  });
+
+  it("refuses a zero epoch duration at deployment", () => {
+    assert.throws(() => bootstrapOrg({ epoch: { duration: 0n } }), /ZeroDuration/);
   });
 
   it("only the operator runs epochs", () => {
     const sim = funded();
     sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, WORKER, 1n));
     sim.reverts("NotOperator", STRANGER, (ctx) => epochStreamer.runNextEpoch(ctx));
-    sim.reverts("NotOperator", STRANGER, (ctx) => epochStreamer.runEpoch(ctx, 9n));
   });
 
   it("reverts the whole epoch when the treasury cannot cover one grant", () => {
@@ -155,12 +171,26 @@ describe("kernel EpochStreamer", () => {
 
   it("hands the operator role on, to a non-zero address", () => {
     const sim = funded();
-    sim.reverts("NotOperator", STRANGER, (ctx) => epochStreamer.setOperator(ctx, STRANGER));
+    sim.reverts("NotAuthorized", STRANGER, (ctx) => epochStreamer.setOperator(ctx, STRANGER));
     sim.reverts("ZeroAddress", ROOT, (ctx) => epochStreamer.setOperator(ctx, ZERO_ADDRESS));
     sim.send(ROOT, (ctx) => epochStreamer.setOperator(ctx, MANAGER));
     sim.reverts("NotAuthorized", ROOT, (ctx) => epochStreamer.setGrant(ctx, WORKER, 1n));
     sim.reverts("NotOperator", ROOT, (ctx) => epochStreamer.runNextEpoch(ctx));
     sim.send(MANAGER, (ctx) => epochStreamer.setGrant(ctx, WORKER, 1n));
     assert.deepEqual(sim.lastEvent("OperatorUpdated").args, { operator: MANAGER });
+  });
+
+  it("refuses a 101st payroll recipient, but still updates or clears an existing one", () => {
+    const sim = funded();
+    const node = (i: number) => `0x${(0x2000 + i).toString(16).padStart(40, "0")}` as Address;
+    for (let i = 0; i < 100; i++) {
+      sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, node(i), 1n));
+    }
+    sim.reverts("TooManyRecipients", ROOT, (ctx) => epochStreamer.setGrant(ctx, A, 1n));
+    sim.reverts("TooManyRecipients", ROOT, (ctx) => epochStreamer.setGrants(ctx, [A], [1n]));
+    // A current recipient is not a new one, and clearing frees a slot.
+    sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, node(0), 9n));
+    sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, node(1), 0n));
+    sim.send(ROOT, (ctx) => epochStreamer.setGrant(ctx, A, 1n));
   });
 });
