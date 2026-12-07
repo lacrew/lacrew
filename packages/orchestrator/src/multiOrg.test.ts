@@ -1131,6 +1131,12 @@ describe("multi-org host: each org's epoch cadence", () => {
     try {
       const due = await staffed(h, "cad-due");
       const ahead = await staffed(h, "cad-ahead");
+      // Yearly, so the default hourly cron's wall-clock top of the hour cannot
+      // fall within the minute this test moves the clock on.
+      ok(
+        await h.call("POST", `/o/${ahead}/epoch/schedule`, { body: { cron: "0 0 1 1 *" } }),
+        "yearly",
+      );
       const before = { due: await epochOf(h, due), ahead: await epochOf(h, ahead) };
       await cadenceOf(h, ahead);
 
@@ -1176,6 +1182,12 @@ describe("multi-org host: idle worlds", () => {
     try {
       const a = await register(h, "idle-a");
       const b = await register(h, "idle-b");
+      // Yearly, so the default hourly cron's wall-clock top of the hour cannot
+      // make it due within the minute this test moves the clock on.
+      ok(
+        await h.call("POST", `/o/${a}/epoch/schedule`, { body: { cron: "0 0 1 1 *" } }),
+        "yearly a",
+      );
       ok(await h.call("POST", `/o/${a}/sandbox/fund`, { body: { amount: USDC(42) } }), "fund a");
       ok(
         await h.call("POST", `/o/${a}/sandbox/time/advance`, { body: { seconds: 3600 } }),

@@ -18,16 +18,21 @@ interface IPolicyModule {
 
 Standard modules (reference contracts):
 
-| Module                  | Verdict behavior                                                                              |
-| ----------------------- | --------------------------------------------------------------------------------------------- |
-| `SpendCapPolicy`        | ESCALATE over per-agent / default cap, or over the per-epoch budget when one is set           |
-| `WhitelistPolicy`       | DENY non-whitelisted targets                                                                  |
-| `RateLimitPolicy`       | ESCALATE when window count ≥ max (router calls `record`)                                      |
-| `CumulativeValuePolicy` | ESCALATE when settled value in the window would cross the budget (router calls `recordValue`) |
-| `TimeWindowPolicy`      | DENY outside daily UTC window                                                                 |
-| Custom                  | Third-party `IPolicyModule` implementations                                                   |
+| Module                   | Verdict behavior                                                                                                                                   |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SpendCapPolicy`         | ESCALATE over per-agent / default cap, or over the per-epoch budget when one is set                                                                |
+| `WhitelistPolicy`        | DENY non-whitelisted targets                                                                                                                       |
+| `RateLimitPolicy`        | ESCALATE when window count ≥ max (router calls `record`)                                                                                           |
+| `CumulativeValuePolicy`  | ESCALATE when settled value in the window would cross the budget (router calls `recordValue`)                                                      |
+| `StandingApprovalPolicy` | ESCALATE a new payee, a higher amount than the last approved one, or a new cadence; matching recurring payments ALLOW (router calls `recordValue`) |
+| `TimeWindowPolicy`       | DENY outside daily UTC window                                                                                                                      |
+| Custom                   | Third-party `IPolicyModule` implementations                                                                                                        |
 
 `PolicyStack` composes modules: **first DENY wins**; any ESCALATE is sticky; else ALLOW.
+
+## Standing approvals for recurring payments
+
+`StandingApprovalPolicy(minIntervalSeconds, toleranceBps)` turns a parent-approved payment into a standing approval for that (agent, payee). A later payment that matches runs without a parent: not above the last approved amount and not earlier than the approved cadence. A new payee, a higher amount or a new cadence escalates whatever its size, and because the reference is the last approved amount rather than a global cap, small raises cannot creep: every step above the reference is approved, then becomes the new reference. The cadence is learned from the second settlement; a late payment keeps it, an approved early one re-baselines it. It is fed by `recordValue` like `CumulativeValuePolicy` (one value recorder per node, bound once with `setRecorder`), and replaces `SpendCapPolicy` on a node whose recurring payees should run autonomously, since in a `PolicyStack` any ESCALATE is sticky.
 
 ## Cumulative value budgets
 
