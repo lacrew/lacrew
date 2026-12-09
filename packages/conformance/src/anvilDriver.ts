@@ -30,6 +30,7 @@ import {
 } from "viem";
 import { foundry } from "viem/chains";
 import {
+  cumulativeValuePolicyBytecode,
   policyStackBytecode,
   rateLimitPolicyBytecode,
   spendCapPolicyBytecode,
@@ -64,6 +65,7 @@ const BYTECODE: Partial<Record<ContractKind, Hex>> = {
   SpendCapPolicy: spendCapPolicyBytecode,
   WhitelistPolicy: whitelistPolicyBytecode,
   RateLimitPolicy: rateLimitPolicyBytecode,
+  CumulativeValuePolicy: cumulativeValuePolicyBytecode,
   TimeWindowPolicy: timeWindowPolicyBytecode,
 };
 
@@ -219,8 +221,10 @@ export class AnvilDriver implements Driver {
       spendCap: a.spendCapPolicy,
       rateLimit: deployed.rateLimitPolicy,
       timeWindow: a.timeWindowPolicy!,
+      cumulativeValue: a.cumulativeValuePolicy!,
       policyStack: a.policyStack!,
       managerStack: a.managerPolicyStack!,
+      rootStack: deployed.rootPolicyStack,
     };
     for (const [role, address] of Object.entries(this.addresses)) {
       this.kinds.set(address.toLowerCase(), ROLES[role as Role]);

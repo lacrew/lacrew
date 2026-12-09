@@ -55,7 +55,12 @@ describe("kernel EscalationRouter: propose", () => {
     assert.deepEqual(out, { intentId: 0n, verdict: Verdict.ALLOW });
     assert.equal(allowanceOf(sim, WORKER), 160n * USDC);
     assert.equal(balanceOf(sim, TARGET), 40n * USDC);
-    assert.deepEqual(sim.eventNames(mark), ["Transfer", "AllowanceSpent", "ActionExecuted"]);
+    assert.deepEqual(sim.eventNames(mark), [
+      "Transfer",
+      "AllowanceSpent",
+      "ValueRecorded",
+      "ActionExecuted",
+    ]);
     assert.deepEqual(sim.lastEvent("ActionExecuted").args, {
       agent: WORKER,
       target: TARGET,
@@ -444,6 +449,7 @@ describe("kernel EscalationRouter: resolve", () => {
     assert.deepEqual(sim.eventNames(mark), [
       "Transfer",
       "AllowanceSpent",
+      "ValueRecorded",
       "ActionExecuted",
       "IntentResolved",
     ]);

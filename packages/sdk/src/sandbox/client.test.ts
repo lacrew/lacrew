@@ -537,7 +537,7 @@ describe("sandbox client: governance", () => {
     assert.equal(fallback!.source, "default");
     assert.deepEqual(
       fallback!.modules.map((m) => m.kind),
-      ["time_window", "whitelist", "spend_cap", "rate_limit"],
+      ["time_window", "whitelist", "spend_cap", "rate_limit", "cumulative_value"],
     );
     assert.deepEqual(fallback!.modules[2], {
       address: client.addresses.spendCapPolicy,

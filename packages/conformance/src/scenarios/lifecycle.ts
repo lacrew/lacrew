@@ -7,7 +7,7 @@ import { DAY, HOUR, KIND, USDC, scenario, type Scenario } from "../scenario.js";
 
 const MIN_TTL = BigInt(HOUR);
 const MAX_TTL = BigInt(365 * DAY);
-const SETTLED = ["Transfer", "AllowanceSpent", "ActionExecuted", "IntentResolved"];
+const SETTLED = ["Transfer", "AllowanceSpent", "ValueRecorded", "ActionExecuted", "IntentResolved"];
 
 export const lifecycleScenarios: Scenario[] = [
   scenario("an intent expires after the default seven days and anyone may close it", (b) => {

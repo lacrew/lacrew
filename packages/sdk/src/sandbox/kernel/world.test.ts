@@ -59,7 +59,23 @@ describe("kernel genesis", () => {
       a.whitelistPolicy,
       a.spendCapPolicy,
       a.rateLimitPolicy,
+      a.cumulativeValuePolicy,
     ]);
+    // The root's stack is the default one without the budget: it has nobody to escalate to.
+    assert.equal(world.escalationRouter.policyOf[ROOT], a.rootPolicyStack);
+    assert.deepEqual((world.policies[a.rootPolicyStack] as policies.PolicyStackState).modules, [
+      a.timeWindowPolicy,
+      a.whitelistPolicy,
+      a.spendCapPolicy,
+      a.rateLimitPolicy,
+    ]);
+    assert.equal(world.escalationRouter.valueRecorder, a.cumulativeValuePolicy);
+    const budget = world.policies[a.cumulativeValuePolicy] as policies.CumulativeValuePolicyState;
+    assert.equal(budget.maxValue, 20n * 50n * USDC);
+    assert.equal(budget.maxValuePerTarget, 0n);
+    assert.equal(budget.windowSeconds, 30n * 86_400n);
+    assert.equal(budget.recorder, a.escalationRouter);
+    assert.equal(budget.recorderLocked, true);
     assert.deepEqual((world.policies[a.managerPolicyStack] as policies.PolicyStackState).modules, [
       a.whitelistPolicy,
       a.spendCapPolicy,
@@ -212,7 +228,7 @@ describe("kernel state serialisation", () => {
   it("writes every integer as a decimal string and keeps no bigint", () => {
     const json = serializeWorld(busyWorld()) as Record<string, any>;
     assert.equal(json.treasury.totalReserved, (190n * USDC).toString());
-    assert.equal(json.nonce, "13");
+    assert.equal(json.nonce, "15");
     assert.equal(json.version, 1);
     assert.equal(json.sessionRegistry.sessions["1"].maxValue, MAX_UINT256.toString());
     assert.equal(json.escalationRouter.intents["1"].data, "0xabcd");

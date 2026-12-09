@@ -42,13 +42,13 @@ export const NOT_SIMULATED: Record<string, string> = {
   "SpendCapPolicy.GovernorAlreadySet":
     "Unreachable since setGovernor drops the admin: once a governor is bound nobody passes the admin check that precedes this one, so a second bind reverts NotAuthorized.",
   "SpendCapPolicy.setEpochSchedule":
-    "Turns on the per-epoch budget, which is charged through the router's value recorder; the sandbox records no settled value (see EscalationRouter.setValueRecorder). The Foundry suite covers it (SpendCapEpochBudget.t.sol). TODO: mirror the epoch budget in the kernel once it records value.",
+    "Turns on the per-epoch budget, which the router charges through its value recorder. The sandbox records settled value only into a CumulativeValuePolicy and does not model the epoch budget. The Foundry suite covers it (SpendCapEpochBudget.t.sol). TODO: mirror the epoch budget in the kernel.",
   "SpendCapPolicy.setAgentEpochBudget":
     "Per-agent epoch budget; not simulated for the same reason as setEpochSchedule.",
   "SpendCapPolicy.setRecorder":
     "Binds the router as the epoch budget's value recorder; not simulated for the same reason as setEpochSchedule.",
   "SpendCapPolicy.recordValue":
-    "Called by the router on settled value; the sandbox records no settled value (see setEpochSchedule).",
+    "Called by the router on settled value; not simulated for the same reason as setEpochSchedule.",
   "SpendCapPolicy.NotRecorder": "Raised only by recordValue, which is not simulated.",
   "SpendCapPolicy.RecorderLocked": "Raised only by setRecorder, which is not simulated.",
   "SpendCapPolicy.EpochStartInFuture": "Raised only by setEpochSchedule, which is not simulated.",
@@ -56,10 +56,6 @@ export const NOT_SIMULATED: Record<string, string> = {
     "Unreachable since setGovernor drops the admin: once a governor is bound nobody passes the admin check that precedes this one, so a second bind reverts NotAuthorized.",
   "EscalationRouter.SessionRegistryNotSet":
     "Raised only by a router that never had a registry wired. Every org the scenarios deploy wires one at genesis and setSessionRegistry cannot clear it, so no scenario reaches it; the kernel unit test and the Foundry regression test (SessionRegistryRequired.t.sol) cover it.",
-  "EscalationRouter.setValueRecorder":
-    "Binds a CumulativeValuePolicy, which the sandbox does not model; a sandbox org records no settled value. TODO: mirror the module and the router's value recording in the kernel.",
-  "EscalationRouter.setNodeValueRecorder":
-    "Per-node binding of a CumulativeValuePolicy; not simulated for the same reason as setValueRecorder.",
   "EscalationRouter.pause":
     "Emergency stop gated on the governance authority (the governor, or the deployer until one is bound). The sandbox kernel does not model the kill switch. TODO: mirror pause state and the EnforcedPause guard in the kernel.",
   "EscalationRouter.unpause":
@@ -97,7 +93,7 @@ export const NOT_SIMULATED: Record<string, string> = {
  */
 export const NOT_SIMULATED_CONTRACTS: Record<string, string> = {
   StandingApprovalPolicy:
-    "Per-node module fed by the router's value recorder, like CumulativeValuePolicy; a sandbox org records no settled value and models neither module. Covered by StandingApprovalPolicy.t.sol and StandingApprovalRouter.t.sol. TODO: mirror the module and the router's value recording in the kernel.",
+    "Per-node module fed by the router's value recorder, like CumulativeValuePolicy, which the sandbox does model; this one it does not. Covered by StandingApprovalPolicy.t.sol and StandingApprovalRouter.t.sol. TODO: mirror the module in the kernel.",
   MarketplacePayments:
     "Buyer-to-seller settlement in real tokens. The sandbox client refuses its methods with SandboxNeedsChainError. Listing ids are derived onchain as keccak256(abi.encode(seller, catalogId)); that derivation is pinned by MarketplacePayments.t.sol (squatting regression) and an SDK test vector, not by a sandbox scenario.",
   MockWETH:

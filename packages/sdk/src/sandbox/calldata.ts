@@ -16,6 +16,7 @@ import {
   type Hex as ViemHex,
 } from "viem";
 import {
+  cumulativeValuePolicyAbi,
   epochStreamerAbi,
   escalationRouterAbi,
   governanceModuleAbi,
@@ -155,6 +156,12 @@ const ESCALATION_ROUTER: HandlerTable = {
   setNodePolicy: (ctx, [node, module]) => escalationRouter.setNodePolicy(ctx, node, module),
   setNodeRateRecorder: (ctx, [node, recorder]) =>
     escalationRouter.setNodeRateRecorder(ctx, node, recorder),
+  valueRecorder: (ctx) => ctx.world.escalationRouter.valueRecorder ?? ZERO_ADDRESS,
+  valueRecorderOf: (ctx, [node]) =>
+    ctx.world.escalationRouter.valueRecorderOf?.[addr(node)] ?? ZERO_ADDRESS,
+  setValueRecorder: (ctx, [recorder]) => escalationRouter.setValueRecorder(ctx, recorder),
+  setNodeValueRecorder: (ctx, [node, recorder]) =>
+    escalationRouter.setNodeValueRecorder(ctx, node, recorder),
   propose: (ctx, [agent, target, value, data]) =>
     escalationRouter.propose(ctx, agent, target, big(value), data),
   resolve: (ctx, [id, approved]) => escalationRouter.resolve(ctx, big(id), approved),
@@ -355,8 +362,37 @@ const POLICY: Record<policies.PolicyModuleState["kind"], { abi: Abi; handlers: H
       record: (ctx, [agent], self) => policies.record(ctx, self, agent),
     },
   },
+  CumulativeValuePolicy: {
+    abi: cumulativeValuePolicyAbi as Abi,
+    handlers: {
+      ...POLICY_COMMON,
+      maxValue: (ctx, _a, self) => cumulative(ctx, self).maxValue,
+      maxValuePerTarget: (ctx, _a, self) => cumulative(ctx, self).maxValuePerTarget,
+      windowSeconds: (ctx, _a, self) => cumulative(ctx, self).windowSeconds,
+      admin: (ctx, _a, self) => cumulative(ctx, self).admin,
+      recorder: (ctx, _a, self) => cumulative(ctx, self).recorder,
+      recorderLocked: (ctx, _a, self) => cumulative(ctx, self).recorderLocked,
+      agentWindows: (ctx, [agent], self) => {
+        const w = cumulative(ctx, self).agentWindows[addr(agent)];
+        return [w?.windowStart ?? 0n, w?.spent ?? 0n];
+      },
+      targetWindows: (ctx, [agent, target], self) => {
+        const w = cumulative(ctx, self).targetWindows[addr(agent)]?.[addr(target)];
+        return [w?.windowStart ?? 0n, w?.spent ?? 0n];
+      },
+      spentOf: (ctx, [agent], self) => policies.spentOf(ctx, self, agent),
+      spentTo: (ctx, [agent, target], self) => policies.spentTo(ctx, self, agent, target),
+      setRecorder: (ctx, [recorder], self) => policies.setRecorder(ctx, self, recorder),
+      recordValue: (ctx, [agent, target, value], self) =>
+        policies.recordValue(ctx, self, agent, target, big(value)),
+    },
+  },
   TimeWindowPolicy: { abi: timeWindowPolicyAbi as Abi, handlers: { ...POLICY_COMMON } },
 };
+
+function cumulative(ctx: Ctx, self: Address): policies.CumulativeValuePolicyState {
+  return ctx.world.policies[self] as policies.CumulativeValuePolicyState;
+}
 
 /** The contract living at `target`, or null for an address that holds none. */
 function contractAt(

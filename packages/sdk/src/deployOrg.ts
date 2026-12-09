@@ -23,6 +23,8 @@ import {
   type Transport,
 } from "viem";
 import {
+  cumulativeValuePolicyAbi,
+  cumulativeValuePolicyBytecode,
   epochStreamerAbi,
   epochStreamerBytecode,
   escalationRouterAbi,
@@ -56,6 +58,10 @@ type Address = `0x${string}`;
 
 const MAX_UINT256 = 2n ** 256n - 1n;
 
+/** Default cumulative budget, in per-call caps, and its window. */
+const CUMULATIVE_CAP_MULTIPLE = 20n;
+const CUMULATIVE_WINDOW_SECONDS = 30n * 86_400n;
+
 /** `GovernanceModule.Tier.High`, by ABI value. */
 const HIGH_TIER = 1;
 
@@ -74,6 +80,14 @@ export type DeployOrgOptions = {
   defaultCap?: bigint;
   /** Default `RateLimitPolicy` parameters. Defaults to 10 actions per hour. */
   rateLimit?: { maxActions: bigint; windowSeconds: bigint };
+  /**
+   * Default `CumulativeValuePolicy`: settled value per agent per window, and per
+   * (agent, payee) when `maxValuePerTarget` is non-zero. Defaults to a 30-day
+   * window, `maxValue` 20 x `defaultCap` and per-payee off. Set
+   * `maxValuePerTarget` to the approved recurring amount to escalate a payee
+   * that bills more than that.
+   */
+  cumulativeValue?: { maxValue?: bigint; maxValuePerTarget?: bigint; windowSeconds?: bigint };
   /** Default `TimeWindowPolicy` window. Defaults to the full UTC day. */
   timeWindow?: { startSecondOfDay: bigint; endSecondOfDay: bigint };
   /**
@@ -104,6 +118,8 @@ export type DeployedOrg = {
   addresses: ChainAddresses;
   /** The default rate-limit module, which `ChainAddresses` has no slot for. */
   rateLimitPolicy: Address;
+  /** The root's own stack: the default one without the cumulative budget. */
+  rootPolicyStack: Address;
   /** Every transaction sent, in order. */
   txHashes: Hex[];
 };
@@ -172,6 +188,12 @@ export async function deployOrg(options: DeployOrgOptions): Promise<DeployedOrg>
   };
 
   const rate = options.rateLimit ?? { maxActions: 10n, windowSeconds: 3_600n };
+  const defaultCap = options.defaultCap ?? 50_000_000n;
+  const cumulative = {
+    maxValue: options.cumulativeValue?.maxValue ?? defaultCap * CUMULATIVE_CAP_MULTIPLE,
+    maxValuePerTarget: options.cumulativeValue?.maxValuePerTarget ?? 0n,
+    windowSeconds: options.cumulativeValue?.windowSeconds ?? CUMULATIVE_WINDOW_SECONDS,
+  };
   const window = options.timeWindow ?? { startSecondOfDay: 0n, endSecondOfDay: 86_400n };
 
   const mockUSDC = await deploy("MockUSDC", mockUsdcAbi, mockUsdcBytecode);
@@ -189,7 +211,7 @@ export async function deployOrg(options: DeployOrgOptions): Promise<DeployedOrg>
     whitelistPolicyBytecode,
   );
   const spendCapPolicy = await deploy("SpendCapPolicy", spendCapPolicyAbi, spendCapPolicyBytecode, [
-    options.defaultCap ?? 50_000_000n,
+    defaultCap,
   ]);
   // The root is never the one a spend cap is meant to stop.
   await send(spendCapPolicy, spendCapPolicyAbi, "setAgentCap", [root, MAX_UINT256]);
@@ -205,7 +227,19 @@ export async function deployOrg(options: DeployOrgOptions): Promise<DeployedOrg>
     timeWindowPolicyBytecode,
     [window.startSecondOfDay, window.endSecondOfDay],
   );
+  // A per-call cap admits any number of calls just under it; the window budget
+  // on settled value is what stops a large spend split into small ones.
+  const cumulativeValuePolicy = await deploy(
+    "CumulativeValuePolicy",
+    cumulativeValuePolicyAbi,
+    cumulativeValuePolicyBytecode,
+    [cumulative.maxValue, cumulative.maxValuePerTarget, cumulative.windowSeconds],
+  );
   const policyStack = await deploy("PolicyStack", policyStackAbi, policyStackBytecode, [
+    [timeWindowPolicy, whitelistPolicy, spendCapPolicy, rateLimitPolicy, cumulativeValuePolicy],
+  ]);
+  // The root has no parent, so a budget it crossed could only revert (NoApprover).
+  const rootPolicyStack = await deploy("PolicyStack", policyStackAbi, policyStackBytecode, [
     [timeWindowPolicy, whitelistPolicy, spendCapPolicy, rateLimitPolicy],
   ]);
   const managerPolicyStack = await deploy("PolicyStack", policyStackAbi, policyStackBytecode, [
@@ -226,6 +260,9 @@ export async function deployOrg(options: DeployOrgOptions): Promise<DeployedOrg>
   await send(escalationRouter, escalationRouterAbi, "setTreasury", [treasury]);
   await send(escalationRouter, escalationRouterAbi, "setRateRecorder", [rateLimitPolicy]);
   await send(rateLimitPolicy, rateLimitPolicyAbi, "setRecorder", [escalationRouter]);
+  await send(escalationRouter, escalationRouterAbi, "setValueRecorder", [cumulativeValuePolicy]);
+  await send(cumulativeValuePolicy, cumulativeValuePolicyAbi, "setRecorder", [escalationRouter]);
+  await send(escalationRouter, escalationRouterAbi, "setNodePolicy", [root, rootPolicyStack]);
 
   const epochStreamer = await deploy("EpochStreamer", epochStreamerAbi, epochStreamerBytecode, [
     treasury,
@@ -311,12 +348,14 @@ export async function deployOrg(options: DeployOrgOptions): Promise<DeployedOrg>
       managerPolicyStack,
       whitelistPolicy,
       timeWindowPolicy,
+      cumulativeValuePolicy,
       epochStreamer,
       sessionRegistry,
       ...(marketplacePayments ? { marketplacePayments } : {}),
       humanRoot: root,
     },
     rateLimitPolicy,
+    rootPolicyStack,
     txHashes,
   };
 }

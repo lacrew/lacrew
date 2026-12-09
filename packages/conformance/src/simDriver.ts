@@ -70,8 +70,10 @@ export class SimDriver implements Driver {
       spendCap: a.spendCapPolicy,
       rateLimit: a.rateLimitPolicy,
       timeWindow: a.timeWindowPolicy,
+      cumulativeValue: a.cumulativeValuePolicy,
       policyStack: a.policyStack,
       managerStack: a.managerPolicyStack,
+      rootStack: a.rootPolicyStack,
     };
   }
 
@@ -125,6 +127,15 @@ export class SimDriver implements Driver {
               break;
             case "RateLimitPolicy":
               p.deployRateLimitPolicy(ctx, address, args[0] as bigint, args[1] as bigint);
+              break;
+            case "CumulativeValuePolicy":
+              p.deployCumulativeValuePolicy(
+                ctx,
+                address,
+                args[0] as bigint,
+                args[1] as bigint,
+                args[2] as bigint,
+              );
               break;
             case "TimeWindowPolicy":
               p.deployTimeWindowPolicy(ctx, address, args[0] as bigint, args[1] as bigint);
