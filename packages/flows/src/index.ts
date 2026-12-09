@@ -66,6 +66,7 @@ export {
   type CrewPlanStep,
   type CrewRecommendedControls,
   type CrewRole,
+  type CrewWindowBudget,
   type CrewTarget,
   type CrewValidationOptions,
   type CrewValidationResult,

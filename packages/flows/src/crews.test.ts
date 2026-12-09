@@ -10,6 +10,7 @@ import {
   formatUsdc,
   validateCrewBlueprint,
   type CrewBlueprint,
+  type CrewRole,
 } from "./crews.js";
 import { createMockFlowBackend, runFlow } from "./run.js";
 import { flowTemplates, getFlowTemplate } from "./templates.js";
@@ -649,6 +650,48 @@ test("a seat that needs its own policy stack gets a binding step", () => {
   );
 });
 
+test("a seat with a window budget gets its own stack with the budget, after its cap", () => {
+  const plan = crewPlan(getCrewBlueprint("support-desk")!, { roles: { responder: "0xabc" } });
+  const budget = plan.filter((s) => s.kind === "window-budget");
+  assert.equal(budget.length, 1);
+  const step = budget[0]!;
+  assert.equal(step.role, "responder");
+  assert.equal(step.via, "http");
+  assert.equal(step.tool, "POST /governance/propose-node-stack");
+  assert.equal(step.args.node, "0xabc");
+  assert.deepEqual(step.pending, []);
+  const modules = step.args.modules as Array<Record<string, unknown>>;
+  assert.deepEqual(modules.at(-1), {
+    kind: "cumulative_value",
+    maxValue: "100000000",
+    maxValuePerTarget: "40000000",
+    windowSeconds: 30 * 86_400,
+  });
+  assert.match(step.summary, /100.*per 30 days, .*40.* per payee/);
+  const cap = plan.findIndex((s) => s.kind === "set-cap" && s.role === "responder");
+  assert.ok(plan.indexOf(step) > cap, "the budget lands after the seat's cap");
+});
+
+test("a window budget is validated against the seat it sits on", () => {
+  const bp = getCrewBlueprint("support-desk")!;
+  const withBudget = (patch: Partial<NonNullable<CrewRole["windowBudget"]>>, extra = {}) => ({
+    ...bp,
+    roles: bp.roles.map((r) =>
+      r.id === "responder" ? { ...r, ...extra, windowBudget: { ...r.windowBudget!, ...patch } } : r,
+    ),
+  });
+  const errorsOf = (b: CrewBlueprint) => validateCrewBlueprint(b).errors.join("\n");
+  assert.match(errorsOf(withBudget({ maxUsdc: "1" })), /below the seat's per-call cap/);
+  assert.match(errorsOf(withBudget({ maxUsdc: "0" })), /non-zero USDC base units/);
+  assert.match(errorsOf(withBudget({ maxPerPayeeUsdc: "40 USDC" })), /per-payee must be/);
+  assert.match(errorsOf(withBudget({ windowDays: 0 })), /window must be/);
+  assert.match(errorsOf(withBudget({ note: " " })), /needs a note/);
+  assert.match(
+    errorsOf(withBudget({}, { dedicatedPolicy: "only seat on the helpdesk" })),
+    /cannot ride with dedicatedPolicy/,
+  );
+});
+
 test("plan steps report what is still unbound, and stop reporting it once bound", () => {
   const bp = getCrewBlueprint("github-experts")!;
   const blind = crewPlan(bp);
@@ -677,7 +720,10 @@ test("plans route through real orchestrator surfaces", () => {
           `${bp.id}: unknown MCP tool ${step.tool}`,
         );
       } else {
-        assert.equal(step.tool, "POST /flows");
+        assert.ok(
+          ["POST /flows", "POST /governance/propose-node-stack"].includes(step.tool),
+          `${bp.id}: unknown HTTP route ${step.tool}`,
+        );
       }
     }
   }
