@@ -125,6 +125,32 @@ contract DeployScriptsTest is Test {
         assertEq(s.cumulativeValue.recorder(), address(s.router));
     }
 
+    /// The root has no parent to escalate a budget to, so it gets its own 4-module stack.
+    function test_rootStackHoldsFourModulesWithoutTheBudget() public {
+        vm.chainId(DeployConfig.ETHEREUM_SEPOLIA);
+        DeployOrg.Stack memory s = org.execute(_org(true, address(0)));
+        assertEq(address(s.router.policyOf(root)), address(s.rootStack));
+        assertEq(s.rootStack.moduleCount(), 4);
+        assertEq(address(s.rootStack.modules(0)), address(s.timeWindow));
+        assertEq(address(s.rootStack.modules(1)), address(s.whitelist));
+        assertEq(address(s.rootStack.modules(2)), address(s.spendCap));
+        assertEq(address(s.rootStack.modules(3)), address(s.rateLimit));
+        for (uint256 i = 0; i < 4; i++) {
+            assertTrue(address(s.rootStack.modules(i)) != address(s.cumulativeValue));
+        }
+    }
+
+    /// Only the root is exempt: any other node still resolves to the default stack, budget included.
+    function test_workerStillResolvesToDefaultStackWithBudget() public {
+        vm.chainId(DeployConfig.ETHEREUM_SEPOLIA);
+        DeployOrg.Stack memory s = org.execute(_org(true, address(0)));
+        address worker = makeAddr("worker");
+        assertEq(address(s.router.policyOf(worker)), address(0));
+        assertEq(address(s.router.policy()), address(s.policyStack));
+        assertEq(s.policyStack.moduleCount(), 5);
+        assertEq(address(s.policyStack.modules(4)), address(s.cumulativeValue));
+    }
+
     /// The split the per-call cap cannot see: calls just under the cap, settled until
     /// the window budget is spent, after which the next one escalates.
     function test_defaultStackEscalatesASplitSpend() public {
