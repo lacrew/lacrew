@@ -30,6 +30,8 @@ import {DeployConfig} from "./DeployConfig.sol";
 ///      the root bind their governor. Rotate the root to a Safe afterwards with the High-tier
 ///      `rotateRoot` proposal. Every wiring step and every post-condition runs in this one
 ///      script, so a half-wired deploy reverts and nothing is published.
+///      The root is bound its own `PolicyStack` without the window budget (it has no parent to
+///      escalate to); every other node resolves to the default stack, budget included.
 contract DeployOrg is Script {
     error RootRequired();
     error BroadcasterNotRoot(address broadcaster, address root);
@@ -55,6 +57,8 @@ contract DeployOrg is Script {
         TimeWindowPolicy timeWindow;
         CumulativeValuePolicy cumulativeValue;
         PolicyStack policyStack;
+        /// @dev The root's own stack: the default modules minus `cumulativeValue`.
+        PolicyStack rootStack;
     }
 
     struct Config {
@@ -133,6 +137,14 @@ contract DeployOrg is Script {
         modules[3] = s.rateLimit;
         modules[4] = s.cumulativeValue;
         s.policyStack = new PolicyStack(modules);
+        // The root has no parent, so a window budget it crossed could only revert with
+        // NoApprover, never escalate. It spends under the default modules minus the budget.
+        IPolicyModule[] memory rootModules = new IPolicyModule[](4);
+        rootModules[0] = s.timeWindow;
+        rootModules[1] = s.whitelist;
+        rootModules[2] = s.spendCap;
+        rootModules[3] = s.rateLimit;
+        s.rootStack = new PolicyStack(rootModules);
 
         s.router = new EscalationRouter(address(s.registry), address(s.policyStack));
         s.treasury = new Treasury(address(s.registry), asset, address(s.router));
@@ -150,6 +162,11 @@ contract DeployOrg is Script {
         s.sessions = new SessionRegistry(root, address(s.registry));
         s.router.setSessionRegistry(address(s.sessions));
         s.sessions.setEscalationRouter(address(s.router));
+
+        // Bound while the deployer still holds bootstrap rights, before the governor
+        // hand-over below. The root needs no registry entry for this: `policyOf` is a
+        // plain mapping keyed by address.
+        s.router.setNodePolicy(root, address(s.rootStack));
 
         // Hand every bootstrap power to the GovernanceModule. After this the deployer
         // holds no authority beyond the root seat it was deployed for.
@@ -186,6 +203,8 @@ contract DeployOrg is Script {
         _check(address(s.router.valueRecorder()) == address(s.cumulativeValue), "router valueRecorder");
         _check(s.cumulativeValue.recorder() == address(s.router), "cumulativeValue recorder");
         _check(s.cumulativeValue.recorderLocked(), "cumulativeValue recorder lock");
+        _check(address(s.router.policyOf(root)) == address(s.rootStack), "root node policy");
+        _check(s.router.policyOf(root) != s.router.policy(), "root stack is not the default");
         _check(s.sessions.escalationRouter() == address(s.router), "sessions router");
         address canonical = DeployConfig.canonicalAsset(block.chainid);
         _check(canonical == address(0) || s.asset == canonical, "canonical asset");
@@ -205,5 +224,6 @@ contract DeployOrg is Script {
         console2.log("SessionRegistry", address(s.sessions));
         console2.log("CumulativeValuePolicy", address(s.cumulativeValue));
         console2.log("PolicyStack", address(s.policyStack));
+        console2.log("RootPolicyStack", address(s.rootStack));
     }
 }

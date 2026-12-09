@@ -52,7 +52,7 @@ Windows are anchored at the first settled spend after the previous one lapsed. V
 | `maxValuePerTarget` | 0 (off)                       | `CUMULATIVE_MAX_PER_TARGET`                  | `cumulativeValue.maxValuePerTarget`        |
 | `windowSeconds`     | 30 days                       | `CUMULATIVE_WINDOW`                          | `cumulativeValue.windowSeconds`            |
 
-`DeployOrg` refuses a `maxValue` below the default cap, which would escalate the first capped call. The module is one per org, so its per-payee budget applies to every agent and every payee alike, which is why it is off by default. The root is the exception in the reference deploys: `DeployMockOrg` and `deployOrg` bind it a stack without the budget, because a root has no parent to escalate to and a budget it crossed could only revert (`NoApprover`).
+`DeployOrg` refuses a `maxValue` below the default cap, which would escalate the first capped call. The module is one per org, so its per-payee budget applies to every agent and every payee alike, which is why it is off by default. The root is the exception in every deploy: `DeployOrg`, `DeployMockOrg` and `deployOrg` bind it a stack without the budget (the default modules minus `CumulativeValuePolicy`; `DeployOrg` binds it before handing authority to the `GovernanceModule`), because a root has no parent to escalate to and a budget it crossed could only revert (`NoApprover`).
 
 ### Setting a per-payee budget
 
