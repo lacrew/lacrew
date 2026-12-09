@@ -68,6 +68,10 @@ export interface EscalationRouterState {
   intents: Record<string, IntentState>;
   policyOf: Record<Address, Address>;
   rateRecorderOf: Record<Address, Address>;
+  /** Charged with every settled spend. Optional because a world saved before it existed has none. */
+  valueRecorder?: Address;
+  /** Per-node value recorder, falling back to `valueRecorder`. */
+  valueRecorderOf?: Record<Address, Address>;
 }
 
 export function blankEscalationRouter(): EscalationRouterState {
@@ -85,6 +89,8 @@ export function blankEscalationRouter(): EscalationRouterState {
     intents: {},
     policyOf: {},
     rateRecorderOf: {},
+    valueRecorder: ZERO_ADDRESS,
+    valueRecorderOf: {},
   };
 }
 
@@ -210,6 +216,25 @@ export function setNodeRateRecorder(ctx: Ctx, node_: Address, rateRecorder_: Add
   emit(ctx, ctx.world.addresses.escalationRouter, CONTRACT, "NodeRateRecorderUpdated", {
     node,
     rateRecorder: addr(rateRecorder_),
+  });
+}
+
+export function setValueRecorder(ctx: Ctx, valueRecorder_: Address): void {
+  onlyGovernorOrBootstrap(ctx);
+  ctx.world.escalationRouter.valueRecorder = addr(valueRecorder_);
+  emit(ctx, ctx.world.addresses.escalationRouter, CONTRACT, "ValueRecorderUpdated", {
+    valueRecorder: addr(valueRecorder_),
+  });
+}
+
+export function setNodeValueRecorder(ctx: Ctx, node_: Address, valueRecorder_: Address): void {
+  const node = addr(node_);
+  onlyGovernorOrBootstrap(ctx);
+  if (node === ZERO_ADDRESS) throw new SimRevert("ZeroAddress");
+  (ctx.world.escalationRouter.valueRecorderOf ??= {})[node] = addr(valueRecorder_);
+  emit(ctx, ctx.world.addresses.escalationRouter, CONTRACT, "NodeValueRecorderUpdated", {
+    node,
+    valueRecorder: addr(valueRecorder_),
   });
 }
 
@@ -396,13 +421,19 @@ function finalizeAction(ctx: Ctx, agent: Address, target: Address, value: bigint
     if (state.treasury !== ctx.world.addresses.treasury) throw new SimRevert(EVM_REVERT);
     if (byteLength(data) === 0) {
       treasury.spendAllowance(asSender(ctx, self), agent, value, target);
+      recordValue(ctx, agent, target, value);
+      recordRate(ctx, agent);
     } else {
+      // A pull records its value once it knows what the target kept.
+      recordRate(ctx, agent);
       settled = settlePull(ctx, agent, target, value, data);
+      if (settled > 0n) recordValue(ctx, agent, target, settled);
     }
-  } else if (byteLength(data) > 0) {
-    callTarget(ctx, target, data);
+  } else {
+    if (value > 0n) recordValue(ctx, agent, target, value);
+    recordRate(ctx, agent);
+    if (byteLength(data) > 0) callTarget(ctx, target, data);
   }
-  recordRate(ctx, agent);
   // `value` on the event is what the action cost: for a pull, only what the target kept.
   // `callOk` is always true: a failed call reverts the whole action (`callTarget`).
   emit(ctx, self, CONTRACT, "ActionExecuted", { agent, target, value: settled, callOk: true });
@@ -453,6 +484,21 @@ function settlePull(ctx: Ctx, agent: Address, target: Address, value: bigint, da
   }
   if (left > refund) token.transfer(router, treasuryAddress, left - refund);
   return value - refund;
+}
+
+function recordValue(ctx: Ctx, agent: Address, target: Address, value: bigint): void {
+  const state = ctx.world.escalationRouter;
+  let recorder = state.valueRecorderOf?.[agent] ?? ZERO_ADDRESS;
+  if (recorder === ZERO_ADDRESS) recorder = state.valueRecorder ?? ZERO_ADDRESS;
+  if (recorder !== ZERO_ADDRESS) {
+    policies.recordValue(
+      asSender(ctx, ctx.world.addresses.escalationRouter),
+      recorder,
+      agent,
+      target,
+      value,
+    );
+  }
 }
 
 function recordRate(ctx: Ctx, agent: Address): void {
@@ -524,7 +570,9 @@ function requireUnprotectedTarget(
     target === state.treasury ||
     target === state.sessionRegistry ||
     target === state.rateRecorder ||
-    target === (state.rateRecorderOf[agent] ?? ZERO_ADDRESS)
+    target === (state.rateRecorderOf[agent] ?? ZERO_ADDRESS) ||
+    target === (state.valueRecorder ?? ZERO_ADDRESS) ||
+    Object.values(state.valueRecorderOf ?? {}).includes(target)
   ) {
     throw new SimRevert("ProtectedTarget", { target });
   }

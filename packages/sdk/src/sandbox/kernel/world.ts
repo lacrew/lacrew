@@ -40,8 +40,11 @@ export interface WorldAddresses {
   whitelistPolicy: Address;
   rateLimitPolicy: Address;
   timeWindowPolicy: Address;
+  cumulativeValuePolicy: Address;
   policyStack: Address;
   managerPolicyStack: Address;
+  /** The root's stack: the default one without the cumulative budget. */
+  rootPolicyStack: Address;
 }
 
 export interface World {
@@ -79,8 +82,10 @@ export function blankWorld(): World {
       whitelistPolicy: ZERO_ADDRESS,
       rateLimitPolicy: ZERO_ADDRESS,
       timeWindowPolicy: ZERO_ADDRESS,
+      cumulativeValuePolicy: ZERO_ADDRESS,
       policyStack: ZERO_ADDRESS,
       managerPolicyStack: ZERO_ADDRESS,
+      rootPolicyStack: ZERO_ADDRESS,
     },
     token: token.blankToken(),
     orgRegistry: orgRegistry.blankOrgRegistry(),
@@ -174,6 +179,11 @@ export interface GenesisParams {
   defaultCap?: bigint;
   /** Default `RateLimitPolicy` parameters. Defaults to 10 actions per hour. */
   rateLimit?: { maxActions: bigint; windowSeconds: bigint };
+  /**
+   * Default `CumulativeValuePolicy`. Defaults to a 30-day window, `maxValue`
+   * 20 x `defaultCap` and per-target off (`maxValuePerTarget` 0).
+   */
+  cumulativeValue?: { maxValue?: bigint; maxValuePerTarget?: bigint; windowSeconds?: bigint };
   /** Default `TimeWindowPolicy` window. Defaults to the full UTC day. */
   timeWindow?: { startSecondOfDay: bigint; endSecondOfDay: bigint };
   /**
@@ -207,6 +217,12 @@ export function genesis(params: GenesisParams): World {
   const operator = addr(params.operator ?? root);
   const rate = params.rateLimit ?? { maxActions: 10n, windowSeconds: 3_600n };
   const window = params.timeWindow ?? { startSecondOfDay: 0n, endSecondOfDay: ONE_DAY };
+  const defaultCap = params.defaultCap ?? 50_000_000n;
+  const cumulative = {
+    maxValue: params.cumulativeValue?.maxValue ?? defaultCap * 20n,
+    maxValuePerTarget: params.cumulativeValue?.maxValuePerTarget ?? 0n,
+    windowSeconds: params.cumulativeValue?.windowSeconds ?? 30n * ONE_DAY,
+  };
 
   let world = blankWorld();
   const run = (sender: Address, fn: (ctx: Ctx) => void): void => {
@@ -226,11 +242,7 @@ export function genesis(params: GenesisParams): World {
   });
   run(deployer, (ctx) => {
     ctx.world.addresses.spendCapPolicy = allocateAddress(ctx);
-    policies.deploySpendCapPolicy(
-      ctx,
-      ctx.world.addresses.spendCapPolicy,
-      params.defaultCap ?? 50_000_000n,
-    );
+    policies.deploySpendCapPolicy(ctx, ctx.world.addresses.spendCapPolicy, defaultCap);
   });
   run(deployer, (ctx) => policies.setAgentCap(ctx, a().spendCapPolicy, root, MAX_UINT256));
   run(deployer, (ctx) => {
@@ -252,8 +264,29 @@ export function genesis(params: GenesisParams): World {
     );
   });
   run(deployer, (ctx) => {
+    ctx.world.addresses.cumulativeValuePolicy = allocateAddress(ctx);
+    policies.deployCumulativeValuePolicy(
+      ctx,
+      ctx.world.addresses.cumulativeValuePolicy,
+      cumulative.maxValue,
+      cumulative.maxValuePerTarget,
+      cumulative.windowSeconds,
+    );
+  });
+  run(deployer, (ctx) => {
     ctx.world.addresses.policyStack = allocateAddress(ctx);
     policies.deployPolicyStack(ctx, ctx.world.addresses.policyStack, [
+      a().timeWindowPolicy,
+      a().whitelistPolicy,
+      a().spendCapPolicy,
+      a().rateLimitPolicy,
+      a().cumulativeValuePolicy,
+    ]);
+  });
+  // The root has no parent, so a budget it crossed could only revert (NoApprover).
+  run(deployer, (ctx) => {
+    ctx.world.addresses.rootPolicyStack = allocateAddress(ctx);
+    policies.deployPolicyStack(ctx, ctx.world.addresses.rootPolicyStack, [
       a().timeWindowPolicy,
       a().whitelistPolicy,
       a().spendCapPolicy,
@@ -277,6 +310,11 @@ export function genesis(params: GenesisParams): World {
   run(deployer, (ctx) => escalationRouter.setTreasury(ctx, a().treasury));
   run(deployer, (ctx) => escalationRouter.setRateRecorder(ctx, a().rateLimitPolicy));
   run(deployer, (ctx) => policies.setRecorder(ctx, a().rateLimitPolicy, a().escalationRouter));
+  run(deployer, (ctx) => escalationRouter.setValueRecorder(ctx, a().cumulativeValuePolicy));
+  run(deployer, (ctx) =>
+    policies.setRecorder(ctx, a().cumulativeValuePolicy, a().escalationRouter),
+  );
+  run(deployer, (ctx) => escalationRouter.setNodePolicy(ctx, root, a().rootPolicyStack));
 
   run(deployer, (ctx) =>
     epochStreamer.deploy(

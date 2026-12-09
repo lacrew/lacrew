@@ -10,6 +10,7 @@
 
 import type { Abi } from "viem";
 import {
+  cumulativeValuePolicyAbi,
   epochStreamerAbi,
   escalationRouterAbi,
   governanceModuleAbi,
@@ -63,6 +64,7 @@ export const ABIS = {
   WhitelistPolicy: whitelistPolicyAbi as Abi,
   SpendCapPolicy: spendCapPolicyAbi as Abi,
   RateLimitPolicy: rateLimitPolicyAbi as Abi,
+  CumulativeValuePolicy: cumulativeValuePolicyAbi as Abi,
   TimeWindowPolicy: timeWindowPolicyAbi as Abi,
   PolicyStack: policyStackAbi as Abi,
 } as const;
@@ -82,8 +84,10 @@ export const ROLES = {
   spendCap: "SpendCapPolicy",
   rateLimit: "RateLimitPolicy",
   timeWindow: "TimeWindowPolicy",
+  cumulativeValue: "CumulativeValuePolicy",
   policyStack: "PolicyStack",
   managerStack: "PolicyStack",
+  rootStack: "PolicyStack",
 } as const satisfies Record<string, ContractKind>;
 
 export type Role = keyof typeof ROLES;
@@ -97,6 +101,7 @@ export interface GenesisOptions {
   defaultCap?: bigint;
   rateLimit?: { maxActions: bigint; windowSeconds: bigint };
   timeWindow?: { startSecondOfDay: bigint; endSecondOfDay: bigint };
+  cumulativeValue?: { maxValue?: bigint; maxValuePerTarget?: bigint; windowSeconds?: bigint };
   bindGovernor?: boolean;
   epoch?: { startOffset?: bigint; duration?: bigint };
 }

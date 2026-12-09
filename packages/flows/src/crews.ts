@@ -76,6 +76,31 @@ export type CrewExternalScope = {
   boundary: string;
 };
 
+/**
+ * A seat's own budget on settled value over a rolling window
+ * (`CumulativeValuePolicy`). The per-call cap admits any number of calls just
+ * under it; this is what stops a large spend split into small ones, and, per
+ * payee, a recurring charge that creeps up.
+ *
+ * Every org's default stack already carries a budget of 20 x the default cap
+ * per 30 days with per-payee off. A seat sets its own when that default is
+ * wrong for it, which is always the case for a per-payee budget.
+ */
+export type CrewWindowBudget = {
+  /** Total the seat may settle per window, USDC base units. Not below `capUsdc`. */
+  maxUsdc: string;
+  /**
+   * What the seat may settle to any one payee per window, USDC base units;
+   * absent or "0" = off. Set it to the approved recurring amount: a payee that
+   * bills more than that escalates instead of settling.
+   */
+  maxPerPayeeUsdc?: string;
+  /** Window length in days. */
+  windowDays: number;
+  /** Why these numbers, in the partner's terms (the recurring charge they approved). */
+  note: string;
+};
+
 /** One seat in the org chart. */
 export type CrewRole = {
   id: string;
@@ -89,6 +114,13 @@ export type CrewRole = {
   capUsdc: string;
   /** Per-epoch streaming allowance, USDC base units. The budget, as opposed to the cap. */
   grantUsdc: string;
+  /**
+   * The seat's own settled-value budget. The plan binds it as the seat's own
+   * stack (whitelist, cap, the reference rate limit, this budget), so it cannot
+   * be combined with `dedicatedPolicy`: a seat with its own stack puts the
+   * budget in that stack.
+   */
+  windowBudget?: CrewWindowBudget;
   /**
    * Target ids this seat is expected to pay. Resolve against the blueprint's
    * targets — including targets marked `whitelisted: false`, which the seat
@@ -411,6 +443,36 @@ export type CrewValidationOptions = {
  * whose flows do not exist — all of which surface as confusing chain reverts
  * long after the mistake was made.
  */
+/** Mirrors the orchestrator's `propose-node-stack` bounds for a `cumulative_value` module. */
+const MAX_WINDOW_DAYS = 365;
+
+function windowBudgetErrors(role: CrewRole): string[] {
+  const budget = role.windowBudget!;
+  const errors: string[] = [];
+  const at = `role "${role.id}" window budget`;
+  if (!isBaseUnits(budget.maxUsdc) || BigInt(budget.maxUsdc) === 0n) {
+    errors.push(`${at} must be non-zero USDC base units (got "${budget.maxUsdc}")`);
+  } else if (isBaseUnits(role.capUsdc) && BigInt(budget.maxUsdc) < BigInt(role.capUsdc)) {
+    // A budget under one call's cap escalates the first capped call.
+    errors.push(`${at} is below the seat's per-call cap`);
+  }
+  if (budget.maxPerPayeeUsdc !== undefined && !isBaseUnits(budget.maxPerPayeeUsdc)) {
+    errors.push(`${at} per-payee must be USDC base units (got "${budget.maxPerPayeeUsdc}")`);
+  }
+  if (
+    !Number.isInteger(budget.windowDays) ||
+    budget.windowDays < 1 ||
+    budget.windowDays > MAX_WINDOW_DAYS
+  ) {
+    errors.push(`${at} window must be 1–${MAX_WINDOW_DAYS} whole days`);
+  }
+  if (!budget.note?.trim()) errors.push(`${at} needs a note saying what was approved`);
+  if (role.dedicatedPolicy) {
+    errors.push(`${at} cannot ride with dedicatedPolicy: put the budget in that seat's own stack`);
+  }
+  return errors;
+}
+
 export function validateCrewBlueprint(
   bp: CrewBlueprint,
   options: CrewValidationOptions = {},
@@ -434,6 +496,7 @@ export function validateCrewBlueprint(
       errors.push(`role "${role.id}" grant must be USDC base units (got "${role.grantUsdc}")`);
     }
     if (!role.charter?.trim()) errors.push(`role "${role.id}" needs a charter`);
+    if (role.windowBudget) errors.push(...windowBudgetErrors(role));
   }
 
   const targetIds = new Set((bp.targets ?? []).map((t) => t.id));
@@ -753,7 +816,15 @@ export function bindCrewFlow(def: FlowDefinition, bindings: CrewBindings): FlowD
 
 export type CrewPlanStep = {
   order: number;
-  kind: "hire" | "set-cap" | "bind-policy" | "whitelist" | "grant" | "install-flow" | "set-control";
+  kind:
+    | "hire"
+    | "set-cap"
+    | "bind-policy"
+    | "window-budget"
+    | "whitelist"
+    | "grant"
+    | "install-flow"
+    | "set-control";
   /**
    * How the step reaches the orchestrator: an MCP tool call, or its HTTP
    * surface. Flows are saved over `/flows`, not by an MCP tool, and a plan that
@@ -889,6 +960,39 @@ export function crewPlan(
       tier: "high",
       pending: node.pending,
     });
+    if (role.windowBudget) {
+      const budget = role.windowBudget;
+      const perPayee = budget.maxPerPayeeUsdc ?? "0";
+      push({
+        kind: "window-budget",
+        role: role.id,
+        via: "http",
+        tool: "POST /governance/propose-node-stack",
+        args: {
+          node: node.value,
+          // The reference default stack with the seat's budget in place of the
+          // org's: the full-day time window is left out because it never refuses.
+          modules: [
+            { kind: "whitelist" },
+            { kind: "spend_cap" },
+            { kind: "rate_limit", maxActions: 10, windowSeconds: 3_600 },
+            {
+              kind: "cumulative_value",
+              maxValue: budget.maxUsdc,
+              maxValuePerTarget: perPayee,
+              windowSeconds: budget.windowDays * 86_400,
+            },
+          ],
+          tier: "high",
+        },
+        summary:
+          `Budget ${role.label} at ${formatUsdc(budget.maxUsdc)} per ${budget.windowDays} days` +
+          (perPayee !== "0" ? `, ${formatUsdc(perPayee)} per payee` : "") +
+          ` — ${budget.note}`,
+        tier: "high",
+        pending: node.pending,
+      });
+    }
     if (role.dedicatedPolicy) {
       const stack = policyAddr(role.id);
       push({

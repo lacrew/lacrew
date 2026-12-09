@@ -113,6 +113,8 @@ export interface ProtocolClient {
   /** Dry-run `resolve(intentId, true)` as the seat the ledger is waiting on. */
   simulateResolveApproval(intentId: string): Promise<{ ok: boolean; reason?: string }>;
   readNodeRateRecorder(node: Address, asset?: string): Promise<Address>;
+  /** `valueRecorderOf(node)`: zero when the node falls back to the router's own recorder. */
+  readNodeValueRecorder(node: Address, asset?: string): Promise<Address>;
 
   // ——— Policy modules ———
   checkPolicy(input: {
@@ -217,6 +219,12 @@ export interface ProtocolClient {
   proposeSetNodeRateRecorder(input: {
     node: Address;
     rateRecorder: Address;
+    tier?: GovernanceTier;
+    asset?: string;
+  }): Promise<WriteRef & { proposalId: string; node: Address }>;
+  proposeSetNodeValueRecorder(input: {
+    node: Address;
+    valueRecorder: Address;
     tier?: GovernanceTier;
     asset?: string;
   }): Promise<WriteRef & { proposalId: string; node: Address }>;

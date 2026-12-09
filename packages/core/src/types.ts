@@ -719,7 +719,13 @@ export interface WatchedChain {
  * and reports `unknown` — with the address, never a guess — when none answers.
  */
 export type PolicyModuleKind =
-  "spend_cap" | "whitelist" | "rate_limit" | "time_window" | "stack" | "unknown";
+  | "spend_cap"
+  | "whitelist"
+  | "rate_limit"
+  | "cumulative_value"
+  | "time_window"
+  | "stack"
+  | "unknown";
 
 /**
  * One policy module in a node's stack, with the parameters it enforces.
@@ -747,12 +753,18 @@ export interface PolicyModuleInfo {
    * a since-revoked target is never reported as live.
    */
   allowedTargets?: `0x${string}`[];
+  /** cumulative_value: settled value budget per agent per window (base units). */
+  maxValue?: string;
+  /** cumulative_value: settled value budget per agent and payee per window; "0" = off. */
+  maxValuePerTarget?: string;
+  /** cumulative_value: value the queried node has settled in its live window (base units). */
+  valueSpent?: string;
   /** rate_limit: max proposals per window. */
   maxActions?: number;
-  /** rate_limit: window length in seconds. */
+  /** rate_limit / cumulative_value: window length in seconds. */
   windowSeconds?: number;
   /**
-   * rate_limit: start of the queried node's current window, unix seconds, or 0
+   * rate_limit / cumulative_value: start of the queried node's current window, unix seconds, or 0
    * when it has never proposed. Per-node state, like `cap` — the module's limits
    * are shared, the usage against them is not.
    */
@@ -833,6 +845,11 @@ export interface ChainAddresses {
   whitelistPolicy?: `0x${string}`;
   /** Daily UTC window policy in the default worker stack (full-day = always open). */
   timeWindowPolicy?: `0x${string}`;
+  /**
+   * Settled-value window budget in the default worker stack, and the router's
+   * value recorder: what stops a large spend split into calls under the cap.
+   */
+  cumulativeValuePolicy?: `0x${string}`;
   epochStreamer?: `0x${string}`;
   sessionRegistry?: `0x${string}`;
   /** USDC settlement for marketplace sales. Independent of Treasury by design. */

@@ -590,6 +590,11 @@ export class SandboxLacrewClient implements ProtocolClient {
     return this.state.world.escalationRouter.rateRecorderOf[addr(node)] ?? ZERO_ADDRESS;
   }
 
+  async readNodeValueRecorder(node: Address, asset?: string): Promise<Address> {
+    resolveAssetStack(this.addresses, asset);
+    return this.state.world.escalationRouter.valueRecorderOf?.[addr(node)] ?? ZERO_ADDRESS;
+  }
+
   // ——— Policy modules ———
 
   async checkPolicy(input: {
@@ -712,6 +717,18 @@ export class SandboxLacrewClient implements ProtocolClient {
           windowSeconds: Number(module.windowSeconds),
           windowStartSec: Number(window.windowStart),
           actionsUsed: Number(window.count),
+        };
+      }
+      case "CumulativeValuePolicy": {
+        const window = module.agentWindows[node] ?? { windowStart: 0n, spent: 0n };
+        return {
+          address,
+          kind: "cumulative_value",
+          maxValue: module.maxValue.toString(),
+          maxValuePerTarget: module.maxValuePerTarget.toString(),
+          windowSeconds: Number(module.windowSeconds),
+          windowStartSec: Number(window.windowStart),
+          valueSpent: policies.spentOf(ctx, address, node).toString(),
         };
       }
       case "TimeWindowPolicy":
@@ -1186,6 +1203,25 @@ export class SandboxLacrewClient implements ProtocolClient {
       abi: escalationRouterAbi,
       functionName: "setNodeRateRecorder",
       args: [input.node, input.rateRecorder],
+    });
+    const result = await this.proposeGovernance({
+      tier: input.tier ?? "high",
+      target: resolveAssetStack(this.addresses, input.asset).escalationRouter,
+      data,
+    });
+    return { ...result, node: input.node };
+  }
+
+  async proposeSetNodeValueRecorder(input: {
+    node: Address;
+    valueRecorder: Address;
+    tier?: GovernanceTier;
+    asset?: string;
+  }): Promise<{ proposalId: string; node: Address; simTxId: string }> {
+    const data = encodeFunctionData({
+      abi: escalationRouterAbi,
+      functionName: "setNodeValueRecorder",
+      args: [input.node, input.valueRecorder],
     });
     const result = await this.proposeGovernance({
       tier: input.tier ?? "high",

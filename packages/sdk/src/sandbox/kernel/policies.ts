@@ -1,7 +1,7 @@
 /**
  * Policy modules. Mirrors `contracts/src/policies/*.sol`: PolicyStack,
- * SpendCapPolicy, WhitelistPolicy, RateLimitPolicy (with its recorder) and
- * TimeWindowPolicy.
+ * SpendCapPolicy, WhitelistPolicy, RateLimitPolicy (with its recorder),
+ * CumulativeValuePolicy (with its recorder) and TimeWindowPolicy.
  *
  * Modules are many-instance: each lives at its own address in
  * `world.policies`, and a function names the module it is called on.
@@ -60,6 +60,27 @@ export interface RateLimitPolicyState {
   windows: Record<Address, { windowStart: bigint; count: bigint }>;
 }
 
+/** One anchored window of settled value (`CumulativeValuePolicy.Window`). */
+export interface ValueWindow {
+  windowStart: bigint;
+  spent: bigint;
+}
+
+export interface CumulativeValuePolicyState {
+  kind: "CumulativeValuePolicy";
+  maxValue: bigint;
+  /** 0 = no per-target budget. */
+  maxValuePerTarget: bigint;
+  windowSeconds: bigint;
+  /** Deployer; the only account that may bind the recorder. */
+  admin: Address;
+  recorder: Address;
+  recorderLocked: boolean;
+  agentWindows: Record<Address, ValueWindow>;
+  /** agent => target => window. */
+  targetWindows: Record<Address, Record<Address, ValueWindow>>;
+}
+
 export interface TimeWindowPolicyState {
   kind: "TimeWindowPolicy";
   startSecondOfDay: bigint;
@@ -71,6 +92,7 @@ export type PolicyModuleState =
   | SpendCapPolicyState
   | WhitelistPolicyState
   | RateLimitPolicyState
+  | CumulativeValuePolicyState
   | TimeWindowPolicyState;
 
 type KindOf<K extends PolicyModuleState["kind"]> = Extract<PolicyModuleState, { kind: K }>;
@@ -127,6 +149,27 @@ export function deployRateLimitPolicy(
     recorder: ZERO_ADDRESS,
     recorderLocked: false,
     windows: {},
+  };
+}
+
+export function deployCumulativeValuePolicy(
+  ctx: Ctx,
+  address: Address,
+  maxValue_: bigint,
+  maxValuePerTarget_: bigint,
+  windowSeconds_: bigint,
+): void {
+  if (windowSeconds_ === 0n) throw new SimRevert("ZeroWindow");
+  ctx.world.policies[address] = {
+    kind: "CumulativeValuePolicy",
+    maxValue: maxValue_,
+    maxValuePerTarget: maxValuePerTarget_,
+    windowSeconds: windowSeconds_,
+    admin: ctx.sender,
+    recorder: ZERO_ADDRESS,
+    recorderLocked: false,
+    agentWindows: {},
+    targetWindows: {},
   };
 }
 
@@ -187,6 +230,23 @@ export function check(
         return Verdict.ALLOW;
       }
       if (w.count >= module.maxActions) return Verdict.ESCALATE;
+      return Verdict.ALLOW;
+    }
+    case "CumulativeValuePolicy": {
+      if (value === 0n) return Verdict.ALLOW;
+      if (crosses(liveSpent(ctx, module, module.agentWindows[agent]), value, module.maxValue)) {
+        return Verdict.ESCALATE;
+      }
+      if (
+        module.maxValuePerTarget !== 0n &&
+        crosses(
+          liveSpent(ctx, module, module.targetWindows[agent]?.[target]),
+          value,
+          module.maxValuePerTarget,
+        )
+      ) {
+        return Verdict.ESCALATE;
+      }
       return Verdict.ALLOW;
     }
     case "TimeWindowPolicy": {
@@ -297,10 +357,10 @@ export function setAllowed(ctx: Ctx, module_: Address, target_: Address, isAllow
   emit(ctx, addr(module_), module.kind, "TargetAllowed", { target, allowed: isAllowed });
 }
 
-// ——— RateLimitPolicy ———
+// ——— RateLimitPolicy / CumulativeValuePolicy ———
 
 export function setRecorder(ctx: Ctx, module_: Address, recorder_: Address): void {
-  const module = moduleOf(ctx, module_, "RateLimitPolicy");
+  const module = moduleOf(ctx, module_, "RateLimitPolicy", "CumulativeValuePolicy");
   const recorder = addr(recorder_);
   if (ctx.sender !== module.admin) throw new SimRevert("NotAuthorized", { caller: ctx.sender });
   if (module.recorderLocked) throw new SimRevert("RecorderLocked");
@@ -324,4 +384,69 @@ export function record(ctx: Ctx, module_: Address, agent_: Address): void {
     return;
   }
   w.count = checkedAdd(w.count, 1n, 32);
+}
+
+// ——— CumulativeValuePolicy ———
+
+const UINT192_MAX = (1n << 192n) - 1n;
+
+/** `spent + value > budget`, without the addition, as the contract reads it. */
+function crosses(spent: bigint, value: bigint, budget: bigint): boolean {
+  return spent > budget || value > budget - spent;
+}
+
+function liveSpent(ctx: Ctx, module: CumulativeValuePolicyState, w?: ValueWindow): bigint {
+  if (!w || w.windowStart === 0n || ctx.now >= w.windowStart + module.windowSeconds) return 0n;
+  return w.spent;
+}
+
+/** Saturates at `uint192` max, as the contract does rather than revert a settled spend. */
+function addValue(
+  ctx: Ctx,
+  module: CumulativeValuePolicyState,
+  w: ValueWindow,
+  value: bigint,
+): void {
+  let spent = value;
+  if (w.windowStart !== 0n && ctx.now < w.windowStart + module.windowSeconds) {
+    spent = w.spent + (value > UINT192_MAX ? UINT192_MAX : value);
+  } else {
+    w.windowStart = ctx.now;
+  }
+  w.spent = spent > UINT192_MAX ? UINT192_MAX : spent;
+}
+
+/** `IValueRecorder(module).recordValue(agent, target, value)`: the bound recorder, or the deployer. */
+export function recordValue(
+  ctx: Ctx,
+  module_: Address,
+  agent_: Address,
+  target_: Address,
+  value: bigint,
+): void {
+  const module = moduleOf(ctx, module_, "CumulativeValuePolicy");
+  const agent = addr(agent_);
+  const target = addr(target_);
+  const allowed = module.recorder === ZERO_ADDRESS ? module.admin : module.recorder;
+  if (ctx.sender !== allowed) throw new SimRevert("NotRecorder", { caller: ctx.sender });
+  if (value === 0n) return;
+
+  addValue(ctx, module, (module.agentWindows[agent] ??= { windowStart: 0n, spent: 0n }), value);
+  if (module.maxValuePerTarget !== 0n) {
+    const byTarget = (module.targetWindows[agent] ??= {});
+    addValue(ctx, module, (byTarget[target] ??= { windowStart: 0n, spent: 0n }), value);
+  }
+  emit(ctx, addr(module_), module.kind, "ValueRecorded", { agent, target, value });
+}
+
+/** `spentOf(agent)`: value settled in the agent's live window. */
+export function spentOf(ctx: Ctx, module_: Address, agent_: Address): bigint {
+  const module = moduleOf(ctx, module_, "CumulativeValuePolicy");
+  return liveSpent(ctx, module, module.agentWindows[addr(agent_)]);
+}
+
+/** `spentTo(agent, target)`: value settled to `target` in their live window. */
+export function spentTo(ctx: Ctx, module_: Address, agent_: Address, target_: Address): bigint {
+  const module = moduleOf(ctx, module_, "CumulativeValuePolicy");
+  return liveSpent(ctx, module, module.targetWindows[addr(agent_)]?.[addr(target_)]);
 }

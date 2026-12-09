@@ -3604,6 +3604,21 @@ export function createOrchestratorApp(options: OrchestratorAppOptions): Hono {
           return jsonBig(c, { error: "invalid_rate_limit_params" }, 400);
         }
         specs.push({ kind: "rate_limit", maxActions, windowSeconds });
+      } else if (m.kind === "cumulative_value") {
+        // Base-unit integers as decimal strings; per-payee "0" (or absent) = off.
+        const maxValue = String(m.maxValue ?? "");
+        const maxValuePerTarget = String(m.maxValuePerTarget ?? "0");
+        const windowSeconds = Number(m.windowSeconds);
+        if (
+          !/^[1-9][0-9]{0,30}$/.test(maxValue) ||
+          !/^(0|[1-9][0-9]{0,30})$/.test(maxValuePerTarget) ||
+          !Number.isInteger(windowSeconds) ||
+          windowSeconds < 1 ||
+          windowSeconds > 365 * 86_400
+        ) {
+          return jsonBig(c, { error: "invalid_cumulative_value_params" }, 400);
+        }
+        specs.push({ kind: "cumulative_value", maxValue, maxValuePerTarget, windowSeconds });
       } else if (m.kind === "time_window") {
         const start = Number(m.startSecondOfDay);
         const end = Number(m.endSecondOfDay);

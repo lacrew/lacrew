@@ -176,6 +176,7 @@ type ModuleShape =
   | { kind: "spend_cap"; defaultCap: string }
   | { kind: "whitelist"; allowedTargets: `0x${string}`[] }
   | { kind: "rate_limit"; maxActions: number; windowSeconds: number }
+  | { kind: "cumulative_value"; maxValue: string; maxValuePerTarget: string; windowSeconds: number }
   | { kind: "time_window"; startSecondOfDay: number; endSecondOfDay: number }
   | { kind: "unknown" };
 
@@ -731,6 +732,17 @@ export class OnchainLacrewClient implements ProtocolClient {
     })) as `0x${string}`;
   }
 
+  /** `valueRecorderOf(node)`: zero when the node falls back to the router's own recorder. */
+  async readNodeValueRecorder(node: `0x${string}`, asset?: string): Promise<`0x${string}`> {
+    const router = resolveAssetStack(this.addresses, asset).escalationRouter;
+    return (await this.publicClient.readContract({
+      address: router,
+      abi: escalationRouterAbi,
+      functionName: "valueRecorderOf",
+      args: [node],
+    })) as `0x${string}`;
+  }
+
   /** A read that returns undefined when the contract has no such function. */
   private async tryRead<T>(
     address: `0x${string}`,
@@ -806,6 +818,27 @@ export class OnchainLacrewClient implements ProtocolClient {
       return {
         kind: "rate_limit",
         maxActions: Number(maxActions),
+        windowSeconds: Number(windowSeconds),
+      };
+    }
+    const maxValue = await this.tryRead<bigint>(address, cumulativeValuePolicyAbi, "maxValue");
+    if (maxValue !== undefined) {
+      const [maxValuePerTarget, windowSeconds] = (await Promise.all([
+        this.publicClient.readContract({
+          address,
+          abi: cumulativeValuePolicyAbi,
+          functionName: "maxValuePerTarget",
+        }),
+        this.publicClient.readContract({
+          address,
+          abi: cumulativeValuePolicyAbi,
+          functionName: "windowSeconds",
+        }),
+      ])) as [bigint, bigint];
+      return {
+        kind: "cumulative_value",
+        maxValue: maxValue.toString(),
+        maxValuePerTarget: maxValuePerTarget.toString(),
         windowSeconds: Number(windowSeconds),
       };
     }
@@ -930,6 +963,32 @@ export class OnchainLacrewClient implements ProtocolClient {
           windowSeconds: shape.windowSeconds,
           windowStartSec: Number(windowStart),
           actionsUsed: Number(count),
+        };
+      }
+      case "cumulative_value": {
+        // The budget is the module's; what the node settled against it is its own.
+        const [[windowStart], spent] = (await Promise.all([
+          this.publicClient.readContract({
+            address,
+            abi: cumulativeValuePolicyAbi,
+            functionName: "agentWindows",
+            args: [node],
+          }),
+          this.publicClient.readContract({
+            address,
+            abi: cumulativeValuePolicyAbi,
+            functionName: "spentOf",
+            args: [node],
+          }),
+        ])) as [readonly [bigint, bigint], bigint];
+        return {
+          address,
+          kind: "cumulative_value",
+          maxValue: shape.maxValue,
+          maxValuePerTarget: shape.maxValuePerTarget,
+          windowSeconds: shape.windowSeconds,
+          windowStartSec: Number(windowStart),
+          valueSpent: spent.toString(),
         };
       }
       case "time_window":

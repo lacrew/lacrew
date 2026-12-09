@@ -144,6 +144,8 @@ export const registryScenarios: Scenario[] = [
       ["setSessionRegistry", ["stranger"]],
       ["setNodePolicy", ["worker", "stranger"]],
       ["setNodeRateRecorder", ["worker", "stranger"]],
+      ["setValueRecorder", ["stranger"]],
+      ["setNodeValueRecorder", ["worker", "stranger"]],
       ["setGovernor", ["stranger"]],
     ] as const) {
       b.reverts("NotAuthorized", "stranger", "@router", fn, [...args]);
@@ -163,7 +165,7 @@ export const registryScenarios: Scenario[] = [
     b.call("root", "@router", "setTreasury", ["zero"], { events: ["TreasuryUpdated"] });
     b.call("worker", "@router", "propose", ["worker", "target", 5n * USDC, "0x"], {
       verdict: "ALLOW",
-      events: ["ActionExecuted"],
+      events: ["ValueRecorded", "ActionExecuted"],
     });
     b.expect({ allowance: { worker: 199n * USDC }, balance: { target: 1n * USDC } });
 

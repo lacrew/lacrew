@@ -1,6 +1,6 @@
 /**
- * Policy modules: the rate limit and time window as the router sees them, a
- * node's own stack, and who may administer each module.
+ * Policy modules: the rate limit, cumulative value budget and time window as
+ * the router sees them, a node's own stack, and who may administer each module.
  */
 
 import { DAY, HOUR, MAX_UINT256, USDC, scenario, type Scenario } from "../scenario.js";
@@ -118,6 +118,99 @@ export const policyScenarios: Scenario[] = [
     // Unbinding falls back to the router's default stack and recorder.
     b.call("root", "@router", "setNodePolicy", ["worker", "zero"]);
     b.call("root", "@router", "setNodeRateRecorder", ["worker", "zero"]);
+    b.allow("worker", "worker", "target", 1n);
+  }),
+
+  scenario(
+    "the default stack escalates a spend split under the cap once the window budget is spent",
+    (b) => {
+      b.crew();
+      b.call("root", "@whitelist", "setAllowed", ["target2", true]);
+      // Every call is under the 50 per-call cap; only the settled total says no.
+      b.call("worker", "@router", "propose", ["worker", "target", 40n * USDC, "0x"], {
+        verdict: "ALLOW",
+        events: ["Transfer", "AllowanceSpent", "ValueRecorded", "ActionExecuted"],
+      });
+      // 40 + 30 to one payee is over its 60 budget, though the agent is under 100.
+      const toPayee = b.escalate("worker", "worker", "target", 30n * USDC);
+      b.allow("worker", "worker", "target2", 30n * USDC);
+      b.allow("worker", "worker", "target2", 25n * USDC);
+      // 95 settled: 10 more crosses the agent's 100, whatever the payee.
+      const overBudget = b.escalate("worker", "worker", "target2", 10n * USDC);
+      b.expect({
+        pending: [toPayee, overBudget],
+        allowance: { worker: 105n * USDC },
+        verdicts: [
+          { agent: "worker", target: "target2", value: 5n * USDC, verdict: "ALLOW" },
+          {
+            agent: "worker",
+            target: "target2",
+            value: 6n * USDC,
+            verdict: "ESCALATE",
+            module: "@cumulativeValue",
+          },
+        ],
+      });
+      // An approved overage still fills the window it landed in.
+      b.resolve("manager", overBudget, true);
+      b.expect({
+        verdicts: [{ agent: "worker", target: "target2", value: 1n, verdict: "ESCALATE" }],
+      });
+      // The window lapses a full window after the first settled spend.
+      b.warp(DAY);
+      b.allow("worker", "worker", "target", 40n * USDC);
+      // The root spends under its own stack, which carries no window budget.
+      b.expect({
+        verdicts: [
+          {
+            agent: "root",
+            target: "target",
+            value: 1_000n * USDC,
+            verdict: "ALLOW",
+            module: "@rootStack",
+          },
+        ],
+      });
+    },
+    {
+      cumulativeValue: {
+        maxValue: 100n * USDC,
+        maxValuePerTarget: 60n * USDC,
+        windowSeconds: BigInt(DAY),
+      },
+    },
+  ),
+
+  scenario("a node's own cumulative budget and its own value recorder", (b) => {
+    b.crew();
+    b.deploy("root", "CumulativeValuePolicy", "bad", [1n, 0n, 0n], "ZeroWindow");
+    b.deploy("root", "CumulativeValuePolicy", "cv", [5n * USDC, 0n, BigInt(DAY)]);
+    b.reverts("NotAuthorized", "stranger", "$cv", "setRecorder", ["@router"]);
+    b.reverts("ZeroAddress", "root", "$cv", "setRecorder", ["zero"]);
+    // Until a recorder is bound the deployer may record, and only the deployer.
+    b.reverts("NotRecorder", "stranger", "$cv", "recordValue", ["manager", "target", 1n]);
+    b.call("root", "$cv", "recordValue", ["manager", "target", 1n], { events: ["ValueRecorded"] });
+    b.call("root", "$cv", "setRecorder", ["@router"], { events: ["RecorderBound"] });
+    b.reverts("RecorderLocked", "root", "$cv", "setRecorder", ["stranger"]);
+    b.reverts("NotRecorder", "root", "$cv", "recordValue", ["manager", "target", 1n]);
+
+    b.deploy("root", "PolicyStack", "stack", [["@whitelist", "@spendCap", "$cv"]]);
+    b.call("root", "@router", "setNodePolicy", ["worker", "$stack"]);
+    b.reverts("ZeroAddress", "root", "@router", "setNodeValueRecorder", ["zero", "$cv"]);
+    b.call("root", "@router", "setNodeValueRecorder", ["worker", "$cv"], {
+      events: ["NodeValueRecorderUpdated"],
+    });
+    // A bound recorder trusts the router as its caller, so no agent may target it.
+    b.proposeReverts("ProtectedTarget", "worker", "worker", "$cv", 1n);
+    b.proposeReverts("ProtectedTarget", "worker", "worker", "@cumulativeValue", 1n);
+    b.allow("worker", "worker", "target", 5n * USDC);
+    b.escalate("worker", "worker", "target", 1n);
+    // Unbinding falls back to the router's default stack and recorder.
+    b.call("root", "@router", "setNodePolicy", ["worker", "zero"]);
+    b.call("root", "@router", "setNodeValueRecorder", ["worker", "zero"]);
+    b.allow("worker", "worker", "target", 1n);
+    // With no recorder at all, settled spends are not summed.
+    b.call("root", "@router", "setValueRecorder", ["zero"], { events: ["ValueRecorderUpdated"] });
     b.allow("worker", "worker", "target", 1n);
   }),
 

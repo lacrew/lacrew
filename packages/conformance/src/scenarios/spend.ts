@@ -12,7 +12,7 @@ export const spendScenarios: Scenario[] = [
     b.crew();
     b.call("worker", "@router", "propose", ["worker", "target", 40n * USDC, "0x"], {
       verdict: "ALLOW",
-      events: ["Transfer", "AllowanceSpent", "ActionExecuted"],
+      events: ["Transfer", "AllowanceSpent", "ValueRecorded", "ActionExecuted"],
     });
     b.expect({
       allowance: { worker: 160n * USDC },
@@ -34,12 +34,12 @@ export const spendScenarios: Scenario[] = [
     b.allow("worker", "worker", "target", 50n * USDC);
     const justOver = b.escalate("worker", "worker", "target", 50n * USDC + 1n);
     b.resolve("manager", justOver, true, {
-      events: ["Transfer", "AllowanceSpent", "ActionExecuted", "IntentResolved"],
+      events: ["Transfer", "AllowanceSpent", "ValueRecorded", "ActionExecuted", "IntentResolved"],
     });
     // The manager's cap is 200: exactly that it settles, one unit more it passes up.
     const exact = b.escalate("worker", "worker", "target", 200n * USDC);
     b.resolve("manager", exact, true, {
-      events: ["Transfer", "AllowanceSpent", "ActionExecuted", "IntentResolved"],
+      events: ["Transfer", "AllowanceSpent", "ValueRecorded", "ActionExecuted", "IntentResolved"],
     });
     const over = b.escalate("worker", "worker", "target", 200n * USDC + 1n);
     b.resolve("manager", over, true, { events: ["IntentEscalated"] });
@@ -59,7 +59,7 @@ export const spendScenarios: Scenario[] = [
       balance: { target: 0n },
     });
     b.resolve("manager", intent, true, {
-      events: ["Transfer", "AllowanceSpent", "ActionExecuted", "IntentResolved"],
+      events: ["Transfer", "AllowanceSpent", "ValueRecorded", "ActionExecuted", "IntentResolved"],
     });
     b.expect({
       intents: { [intent]: { resolved: true, approved: true } },
@@ -83,7 +83,7 @@ export const spendScenarios: Scenario[] = [
     });
     b.reverts("NotAwaitingApprover", "manager", "@router", "resolve", [BigInt(intent), true]);
     b.resolve("root", intent, true, {
-      events: ["Transfer", "AllowanceSpent", "ActionExecuted", "IntentResolved"],
+      events: ["Transfer", "AllowanceSpent", "ValueRecorded", "ActionExecuted", "IntentResolved"],
     });
     b.expect({
       intents: { [intent]: { resolved: true, approved: true } },
@@ -118,7 +118,7 @@ export const spendScenarios: Scenario[] = [
       nodes: { human2: { kind: "human_root", parent: "root" } },
     });
     b.resolve("human2", intent, true, {
-      events: ["Transfer", "AllowanceSpent", "ActionExecuted", "IntentResolved"],
+      events: ["Transfer", "AllowanceSpent", "ValueRecorded", "ActionExecuted", "IntentResolved"],
     });
     b.expect({
       intents: { [intent]: { resolved: true, approved: true } },
@@ -241,7 +241,7 @@ export const spendScenarios: Scenario[] = [
       b.reverts("NotAwaitingApprover", "stranger", "@router", "resolve", [BigInt(first), true]);
       b.reverts("NotAwaitingApprover", "worker", "@router", "resolve", [BigInt(first), false]);
       b.resolve("root", first, true, {
-        events: ["Transfer", "AllowanceSpent", "ActionExecuted", "IntentResolved"],
+        events: ["Transfer", "AllowanceSpent", "ValueRecorded", "ActionExecuted", "IntentResolved"],
       });
       b.expect({
         intents: { [first]: { resolved: true, approved: true, awaiting: "manager" } },

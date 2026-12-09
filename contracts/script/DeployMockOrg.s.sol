@@ -10,6 +10,7 @@ import {SpendCapPolicy} from "../src/policies/SpendCapPolicy.sol";
 import {WhitelistPolicy} from "../src/policies/WhitelistPolicy.sol";
 import {RateLimitPolicy} from "../src/policies/RateLimitPolicy.sol";
 import {TimeWindowPolicy} from "../src/policies/TimeWindowPolicy.sol";
+import {CumulativeValuePolicy} from "../src/policies/CumulativeValuePolicy.sol";
 import {PolicyStack} from "../src/policies/PolicyStack.sol";
 import {EscalationRouter} from "../src/EscalationRouter.sol";
 import {GovernanceModule} from "../src/GovernanceModule.sol";
@@ -32,6 +33,11 @@ contract DeployMockOrg is Script {
     uint16 internal constant PLATFORM_FEE_BPS = 2000;
     /// @dev Anvil default account #1 — known key in lacrew/.env.example (demo only).
     address internal constant ANVIL_MANAGER = 0x70997970C51812dc3A010C7d01b50e0d17dc79C8;
+    /// @dev Worker per-call cap; the cumulative budget defaults to a multiple of it.
+    uint256 internal constant WORKER_CAP = 50 * USDC;
+    /// @dev Default settled-value budget per agent per window, in per-call caps.
+    uint256 internal constant CUMULATIVE_CAP_MULTIPLE = 20;
+    uint256 internal constant CUMULATIVE_WINDOW = 30 days;
 
     struct Deployed {
         MockUSDC usdc;
@@ -44,6 +50,8 @@ contract DeployMockOrg is Script {
         PolicyStack managerStack;
         WhitelistPolicy whitelist;
         TimeWindowPolicy timeWindow;
+        CumulativeValuePolicy cumulativeValue;
+        PolicyStack rootStack;
         EpochStreamer epochStreamer;
         SessionRegistry sessionRegistry;
         MarketplacePayments marketplace;
@@ -110,7 +118,7 @@ contract DeployMockOrg is Script {
         d.whitelist = new WhitelistPolicy();
         d.whitelist.setAllowed(x402Target, true);
 
-        d.spendCap = new SpendCapPolicy(50 * USDC);
+        d.spendCap = new SpendCapPolicy(WORKER_CAP);
         d.spendCap.setAgentCap(manager, 200 * USDC);
         d.spendCap.setAgentCap(humanRoot, type(uint256).max);
 
@@ -120,8 +128,20 @@ contract DeployMockOrg is Script {
         d.timeWindow = new TimeWindowPolicy(
             vm.envOr("TIME_WINDOW_START", uint256(0)), vm.envOr("TIME_WINDOW_END", uint256(1 days))
         );
-        d.workerStack = _workerStack(d.whitelist, d.spendCap, rateLimit, d.timeWindow);
+        // A per-call cap admits any number of calls just under it; the window budget on
+        // settled value is what stops a large spend split into small ones. Per-payee is
+        // off unless CUMULATIVE_MAX_PER_TARGET is set: set it to the approved recurring
+        // amount so a payee billing more than that escalates.
+        d.cumulativeValue = new CumulativeValuePolicy(
+            vm.envOr("CUMULATIVE_MAX_VALUE", WORKER_CAP * CUMULATIVE_CAP_MULTIPLE),
+            vm.envOr("CUMULATIVE_MAX_PER_TARGET", uint256(0)),
+            vm.envOr("CUMULATIVE_WINDOW", CUMULATIVE_WINDOW)
+        );
+        d.workerStack = _workerStack(d.whitelist, d.spendCap, rateLimit, d.timeWindow, d.cumulativeValue);
         d.managerStack = _managerStack(d.whitelist, d.spendCap);
+        // The root spends under the worker defaults minus the window budget: it has no
+        // parent, so a budget it crossed could only revert (NoApprover), never escalate.
+        d.rootStack = _rootStack(d.whitelist, d.spendCap, rateLimit, d.timeWindow);
 
         d.router = new EscalationRouter(address(d.registry), address(d.workerStack));
         d.treasury = new Treasury(address(d.registry), address(d.usdc), address(d.router));
@@ -129,12 +149,15 @@ contract DeployMockOrg is Script {
         d.router.setTreasury(address(d.treasury));
         d.router.setRateRecorder(address(rateLimit));
         rateLimit.setRecorder(address(d.router));
+        d.router.setValueRecorder(address(d.cumulativeValue));
+        d.cumulativeValue.setRecorder(address(d.router));
 
         require(msg.sender == humanRoot, "deployer must be HUMAN_ROOT");
         d.registry.addNode(manager, IOrgRegistry.NodeKind.ManagerAgent, humanRoot);
         d.registry.addNode(worker, IOrgRegistry.NodeKind.WorkerAgent, manager);
         d.router.setNodePolicy(worker, address(d.workerStack));
         d.router.setNodePolicy(manager, address(d.managerStack));
+        d.router.setNodePolicy(humanRoot, address(d.rootStack));
 
         d.usdc.mint(msg.sender, fundAmount);
         d.usdc.approve(address(d.treasury), fundAmount);
@@ -220,6 +243,22 @@ contract DeployMockOrg is Script {
     }
 
     function _workerStack(
+        WhitelistPolicy whitelist,
+        SpendCapPolicy spendCap,
+        RateLimitPolicy rateLimit,
+        TimeWindowPolicy timeWindow,
+        CumulativeValuePolicy cumulativeValue
+    ) private returns (PolicyStack) {
+        IPolicyModule[] memory modules = new IPolicyModule[](5);
+        modules[0] = timeWindow;
+        modules[1] = whitelist;
+        modules[2] = spendCap;
+        modules[3] = rateLimit;
+        modules[4] = cumulativeValue;
+        return new PolicyStack(modules);
+    }
+
+    function _rootStack(
         WhitelistPolicy whitelist,
         SpendCapPolicy spendCap,
         RateLimitPolicy rateLimit,
@@ -316,6 +355,7 @@ contract DeployMockOrg is Script {
         vm.serializeAddress(obj, "managerPolicyStack", address(d.managerStack));
         vm.serializeAddress(obj, "whitelistPolicy", address(d.whitelist));
         vm.serializeAddress(obj, "timeWindowPolicy", address(d.timeWindow));
+        vm.serializeAddress(obj, "cumulativeValuePolicy", address(d.cumulativeValue));
         vm.serializeAddress(obj, "epochStreamer", address(d.epochStreamer));
         vm.serializeAddress(obj, "sessionRegistry", address(d.sessionRegistry));
         vm.serializeAddress(obj, "marketplacePayments", address(d.marketplace));

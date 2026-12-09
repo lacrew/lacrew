@@ -153,6 +153,17 @@ routers — the role carries `dedicatedPolicy`, and the plan emits a
 `set-policy` step binding that seat to its own stack through
 `EscalationRouter.setNodePolicy`.
 
+A seat whose spend is a known recurring charge carries a `windowBudget`:
+`maxUsdc` settled per `windowDays`, and `maxPerPayeeUsdc` per payee, set to the
+recurring amount the partner approved (the support desk's responder: 40 USDC a
+month for the helpdesk seat). The plan emits a `window-budget` step that posts
+the seat's own stack, with a `CumulativeValuePolicy` carrying those numbers, to
+`POST /governance/propose-node-stack`; the orchestrator deploys it and proposes
+both `setNodePolicy` and `setNodeValueRecorder`. A payee billing above the
+approved amount then escalates instead of settling. A seat with
+`dedicatedPolicy` puts its budget in that stack instead; validation refuses
+both on one seat.
+
 ## Flows bind at install time
 
 Crew flows reference seats and targets by id, because a template cannot know an
