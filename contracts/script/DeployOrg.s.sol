@@ -13,6 +13,7 @@ import {SpendCapPolicy} from "../src/policies/SpendCapPolicy.sol";
 import {WhitelistPolicy} from "../src/policies/WhitelistPolicy.sol";
 import {RateLimitPolicy} from "../src/policies/RateLimitPolicy.sol";
 import {TimeWindowPolicy} from "../src/policies/TimeWindowPolicy.sol";
+import {CumulativeValuePolicy} from "../src/policies/CumulativeValuePolicy.sol";
 import {PolicyStack} from "../src/policies/PolicyStack.sol";
 import {IPolicyModule} from "../src/interfaces/IPolicyModule.sol";
 import {DeployConfig} from "./DeployConfig.sol";
@@ -20,7 +21,11 @@ import {DeployConfig} from "./DeployConfig.sol";
 /// @notice Release deploy of one org stack. No demo agents, no x402 target, no funding.
 /// @dev Env: `HUMAN_ROOT` (required off Anvil), `ASSET` (required unless `DEPLOY_MOCK_ASSET`
 ///      on a mock chain), `DEFAULT_SPEND_CAP` (asset base units, required),
-///      `EPOCH_DURATION` (seconds, default 1 day), `ROOT_VOTE_POWER` (default 2).
+///      `EPOCH_DURATION` (seconds, default 1 day), `ROOT_VOTE_POWER` (default 2),
+///      `CUMULATIVE_MAX_VALUE` (settled value per agent per window, asset base units,
+///      default 20 x `DEFAULT_SPEND_CAP`), `CUMULATIVE_MAX_PER_TARGET` (per agent and
+///      payee, default 0 = off; set it to the approved recurring amount),
+///      `CUMULATIVE_WINDOW` (seconds, default 30 days).
 ///      The broadcaster must be `HUMAN_ROOT`: `OrgRegistry` and `SessionRegistry` only let
 ///      the root bind their governor. Rotate the root to a Safe afterwards with the High-tier
 ///      `rotateRoot` proposal. Every wiring step and every post-condition runs in this one
@@ -29,6 +34,11 @@ contract DeployOrg is Script {
     error RootRequired();
     error BroadcasterNotRoot(address broadcaster, address root);
     error SpendCapRequired();
+    error CumulativeBudgetBelowCap(uint256 maxValue, uint256 defaultCap);
+
+    /// @dev Default settled-value budget per agent per window, in per-call caps.
+    uint256 internal constant CUMULATIVE_CAP_MULTIPLE = 20;
+    uint256 internal constant CUMULATIVE_WINDOW = 30 days;
     error PostConditionFailed(string what);
 
     struct Stack {
@@ -43,6 +53,7 @@ contract DeployOrg is Script {
         WhitelistPolicy whitelist;
         RateLimitPolicy rateLimit;
         TimeWindowPolicy timeWindow;
+        CumulativeValuePolicy cumulativeValue;
         PolicyStack policyStack;
     }
 
@@ -53,6 +64,11 @@ contract DeployOrg is Script {
         uint256 defaultCap;
         uint256 epochDuration;
         uint256 rootVotePower;
+        /// @dev 0 = `CUMULATIVE_CAP_MULTIPLE` x `defaultCap`.
+        uint256 cumulativeMaxValue;
+        uint256 cumulativeMaxPerTarget;
+        /// @dev 0 = `CUMULATIVE_WINDOW`.
+        uint256 cumulativeWindow;
     }
 
     function run() external returns (Stack memory) {
@@ -65,7 +81,10 @@ contract DeployOrg is Script {
                 mockAsset: vm.envOr("DEPLOY_MOCK_ASSET", false),
                 defaultCap: vm.envOr("DEFAULT_SPEND_CAP", uint256(0)),
                 epochDuration: vm.envOr("EPOCH_DURATION", uint256(1 days)),
-                rootVotePower: vm.envOr("ROOT_VOTE_POWER", uint256(2))
+                rootVotePower: vm.envOr("ROOT_VOTE_POWER", uint256(2)),
+                cumulativeMaxValue: vm.envOr("CUMULATIVE_MAX_VALUE", uint256(0)),
+                cumulativeMaxPerTarget: vm.envOr("CUMULATIVE_MAX_PER_TARGET", uint256(0)),
+                cumulativeWindow: vm.envOr("CUMULATIVE_WINDOW", uint256(0))
             })
         );
     }
@@ -73,6 +92,12 @@ contract DeployOrg is Script {
     function execute(Config memory c) public returns (Stack memory s) {
         if (c.root == address(0)) revert RootRequired();
         if (c.defaultCap == 0) revert SpendCapRequired();
+        if (c.cumulativeMaxValue == 0) c.cumulativeMaxValue = c.defaultCap * CUMULATIVE_CAP_MULTIPLE;
+        if (c.cumulativeWindow == 0) c.cumulativeWindow = CUMULATIVE_WINDOW;
+        // A window budget under one call's cap would escalate the first capped call.
+        if (c.cumulativeMaxValue < c.defaultCap) {
+            revert CumulativeBudgetBelowCap(c.cumulativeMaxValue, c.defaultCap);
+        }
 
         if (c.mockAsset) DeployConfig.requireMockAllowed(block.chainid);
         else DeployConfig.requireRealAsset(block.chainid, c.asset);
@@ -97,11 +122,16 @@ contract DeployOrg is Script {
         s.spendCap = new SpendCapPolicy(c.defaultCap);
         s.rateLimit = new RateLimitPolicy(10, 1 hours);
         s.timeWindow = new TimeWindowPolicy(0, 1 days);
-        IPolicyModule[] memory modules = new IPolicyModule[](4);
+        // A per-call cap admits any number of calls just under it; the window budget on
+        // settled value is what stops a large spend split into small ones.
+        s.cumulativeValue =
+            new CumulativeValuePolicy(c.cumulativeMaxValue, c.cumulativeMaxPerTarget, c.cumulativeWindow);
+        IPolicyModule[] memory modules = new IPolicyModule[](5);
         modules[0] = s.timeWindow;
         modules[1] = s.whitelist;
         modules[2] = s.spendCap;
         modules[3] = s.rateLimit;
+        modules[4] = s.cumulativeValue;
         s.policyStack = new PolicyStack(modules);
 
         s.router = new EscalationRouter(address(s.registry), address(s.policyStack));
@@ -109,6 +139,8 @@ contract DeployOrg is Script {
         s.router.setTreasury(address(s.treasury));
         s.router.setRateRecorder(address(s.rateLimit));
         s.rateLimit.setRecorder(address(s.router));
+        s.router.setValueRecorder(address(s.cumulativeValue));
+        s.cumulativeValue.setRecorder(address(s.router));
 
         s.streamer = new EpochStreamer(
             address(s.treasury), root, uint64(block.timestamp), uint64(c.epochDuration)
@@ -151,6 +183,9 @@ contract DeployOrg is Script {
         _check(address(s.router.sessionRegistry()) == address(s.sessions), "router sessionRegistry");
         _check(s.rateLimit.recorder() == address(s.router), "rateLimit recorder");
         _check(s.rateLimit.recorderLocked(), "rateLimit recorder lock");
+        _check(address(s.router.valueRecorder()) == address(s.cumulativeValue), "router valueRecorder");
+        _check(s.cumulativeValue.recorder() == address(s.router), "cumulativeValue recorder");
+        _check(s.cumulativeValue.recorderLocked(), "cumulativeValue recorder lock");
         _check(s.sessions.escalationRouter() == address(s.router), "sessions router");
         address canonical = DeployConfig.canonicalAsset(block.chainid);
         _check(canonical == address(0) || s.asset == canonical, "canonical asset");
@@ -168,6 +203,7 @@ contract DeployOrg is Script {
         console2.log("EscalationRouter", address(s.router));
         console2.log("EpochStreamer", address(s.streamer));
         console2.log("SessionRegistry", address(s.sessions));
+        console2.log("CumulativeValuePolicy", address(s.cumulativeValue));
         console2.log("PolicyStack", address(s.policyStack));
     }
 }

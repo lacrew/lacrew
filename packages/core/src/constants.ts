@@ -69,6 +69,7 @@ export const ADDRESS_ENV_VARS = {
   managerPolicyStack: "LACREW_MANAGER_POLICY_STACK",
   whitelistPolicy: "LACREW_WHITELIST_POLICY",
   timeWindowPolicy: "LACREW_TIME_WINDOW_POLICY",
+  cumulativeValuePolicy: "LACREW_CUMULATIVE_VALUE_POLICY",
   epochStreamer: "LACREW_EPOCH_STREAMER",
   sessionRegistry: "LACREW_SESSION_REGISTRY",
   marketplacePayments: "LACREW_MARKETPLACE_PAYMENTS",

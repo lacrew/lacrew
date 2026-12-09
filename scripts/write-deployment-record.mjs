@@ -72,6 +72,7 @@ const record = {
   whitelistPolicy: need(org, "WhitelistPolicy"),
   timeWindowPolicy: need(org, "TimeWindowPolicy"),
   rateLimitPolicy: need(org, "RateLimitPolicy"),
+  cumulativeValuePolicy: need(org, "CumulativeValuePolicy"),
   epochStreamer: need(org, "EpochStreamer"),
   sessionRegistry: need(org, "SessionRegistry"),
   marketplacePayments: need(proto, "MarketplacePayments"),

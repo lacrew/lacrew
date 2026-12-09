@@ -833,6 +833,11 @@ export interface ChainAddresses {
   whitelistPolicy?: `0x${string}`;
   /** Daily UTC window policy in the default worker stack (full-day = always open). */
   timeWindowPolicy?: `0x${string}`;
+  /**
+   * Settled-value window budget in the default worker stack, and the router's
+   * value recorder: what stops a large spend split into calls under the cap.
+   */
+  cumulativeValuePolicy?: `0x${string}`;
   epochStreamer?: `0x${string}`;
   sessionRegistry?: `0x${string}`;
   /** USDC settlement for marketplace sales. Independent of Treasury by design. */
