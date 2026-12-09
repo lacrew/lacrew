@@ -224,6 +224,14 @@ export type NodeStackModuleSpec =
   | { kind: "whitelist" }
   | { kind: "spend_cap" }
   | { kind: "rate_limit"; maxActions: number; windowSeconds: number }
+  | {
+      kind: "cumulative_value";
+      /** Settled value per agent per window, base units as a decimal string. */
+      maxValue: string;
+      /** Per agent and payee, base units; "0" = off. Set it to the approved recurring amount. */
+      maxValuePerTarget: string;
+      windowSeconds: number;
+    }
   | { kind: "time_window"; startSecondOfDay: number; endSecondOfDay: number };
 
 const AUDIT_RING_MAX = 200;
@@ -3232,6 +3240,7 @@ export class CrewRuntime {
     const deployed: Array<{ kind: string; address: `0x${string}` }> = [];
     const reused: Array<{ kind: string; address: `0x${string}` }> = [];
     let customRate: `0x${string}` | undefined;
+    let customValue: `0x${string}` | undefined;
 
     for (const { spec, reuse } of plan) {
       if (spec.kind === "whitelist") {
@@ -3253,6 +3262,20 @@ export class CrewRuntime {
         members.push(address);
         (reuse ? reused : deployed).push({ kind: "rate_limit", address });
         customRate = address;
+      } else if (spec.kind === "cumulative_value") {
+        const address =
+          reuse ??
+          (
+            await this.client.deployCumulativeValuePolicy({
+              maxValue: BigInt(spec.maxValue),
+              maxValuePerTarget: BigInt(spec.maxValuePerTarget),
+              windowSeconds: spec.windowSeconds,
+              asset: input.asset,
+            })
+          ).address;
+        members.push(address);
+        (reuse ? reused : deployed).push({ kind: "cumulative_value", address });
+        customValue = address;
       } else if (spec.kind === "time_window") {
         const address =
           reuse ??
@@ -3283,9 +3306,15 @@ export class CrewRuntime {
       ? await this.client.readNodeRateRecorder(input.node, input.asset)
       : undefined;
     const recorderOk = !customRate || recorderCurrent?.toLowerCase() === customRate.toLowerCase();
+    // Same rule for settled value: a budget module the router never charges never trips.
+    const valueRecorderCurrent = customValue
+      ? await this.client.readNodeValueRecorder(input.node, input.asset)
+      : undefined;
+    const valueRecorderOk =
+      !customValue || valueRecorderCurrent?.toLowerCase() === customValue.toLowerCase();
 
     if (stackUnchanged(members, current)) {
-      if (recorderOk) {
+      if (recorderOk && valueRecorderOk) {
         return {
           node: input.node,
           stack: current!.policyModule,
@@ -3295,13 +3324,16 @@ export class CrewRuntime {
           unchanged: true,
         };
       }
-      const recorder = await this.proposeRecorderBinding(
-        input.node,
-        customRate!,
-        input.tier,
-        input.asset,
-      );
-      proposals.push(recorder);
+      if (!recorderOk) {
+        proposals.push(
+          await this.proposeRecorderBinding(input.node, customRate!, input.tier, input.asset),
+        );
+      }
+      if (!valueRecorderOk) {
+        proposals.push(
+          await this.proposeValueRecorderBinding(input.node, customValue!, input.tier, input.asset),
+        );
+      }
       return { node: input.node, stack: current!.policyModule, deployed, reused, proposals };
     }
 
@@ -3334,6 +3366,11 @@ export class CrewRuntime {
     if (customRate && !recorderOk) {
       proposals.push(
         await this.proposeRecorderBinding(input.node, customRate, input.tier, input.asset),
+      );
+    }
+    if (customValue && !valueRecorderOk) {
+      proposals.push(
+        await this.proposeValueRecorderBinding(input.node, customValue, input.tier, input.asset),
       );
     }
 
@@ -3369,6 +3406,38 @@ export class CrewRuntime {
       action: "setNodeRateRecorder",
       proposalId: recorder.proposalId,
       txHash: recorder.txHash,
+    };
+  }
+
+  /** Propose EscalationRouter.setNodeValueRecorder and audit it (shared tail). */
+  private async proposeValueRecorderBinding(
+    node: `0x${string}`,
+    valueRecorder: `0x${string}`,
+    tier?: GovernanceTier,
+    asset?: string,
+  ): Promise<{ action: string; proposalId: string; txHash?: `0x${string}`; simTxId?: string }> {
+    if (!isOnchainClient(this.client)) throw new Error("policy_deploy_requires_chain");
+    const bound = await this.client.proposeSetNodeValueRecorder({
+      node,
+      valueRecorder,
+      tier,
+      asset,
+    });
+    this.pushAudit({
+      type: "ProposalCreated",
+      at: new Date().toISOString(),
+      payload: {
+        proposalId: bound.proposalId,
+        node,
+        valueRecorder,
+        action: "setNodeValueRecorder",
+        txHash: bound.txHash,
+      },
+    });
+    return {
+      action: "setNodeValueRecorder",
+      proposalId: bound.proposalId,
+      txHash: bound.txHash,
     };
   }
 

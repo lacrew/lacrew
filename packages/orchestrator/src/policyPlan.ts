@@ -28,6 +28,13 @@ export function moduleMatchesSpec(spec: NodeStackModuleSpec, m: PolicyModuleInfo
         m.maxActions === spec.maxActions &&
         m.windowSeconds === spec.windowSeconds
       );
+    case "cumulative_value":
+      return (
+        m.kind === "cumulative_value" &&
+        m.maxValue === spec.maxValue &&
+        m.maxValuePerTarget === spec.maxValuePerTarget &&
+        m.windowSeconds === spec.windowSeconds
+      );
     case "time_window":
       return (
         m.kind === "time_window" &&

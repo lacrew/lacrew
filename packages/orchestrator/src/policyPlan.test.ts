@@ -29,6 +29,28 @@ const current: NodePolicyStack = {
 };
 
 describe("planNodeStack", () => {
+  it("reuses a cumulative budget only when its budget, per-payee budget and window all match", () => {
+    const budget = {
+      address: "0xEeEe000000000000000000000000000000000005",
+      kind: "cumulative_value",
+      maxValue: "100000000",
+      maxValuePerTarget: "40000000",
+      windowSeconds: 30 * 86400,
+    } as PolicyModuleInfo;
+    const spec = {
+      kind: "cumulative_value" as const,
+      maxValue: "100000000",
+      maxValuePerTarget: "40000000",
+      windowSeconds: 30 * 86400,
+    };
+    assert.equal(moduleMatchesSpec(spec, budget), true);
+    assert.equal(moduleMatchesSpec({ ...spec, maxValuePerTarget: "0" }, budget), false);
+    assert.equal(moduleMatchesSpec({ ...spec, maxValue: "100000001" }, budget), false);
+    assert.equal(moduleMatchesSpec({ ...spec, windowSeconds: 86400 }, budget), false);
+    const [planned] = planNodeStack([spec], { ...current, modules: [budget] });
+    assert.equal(planned!.reuse, budget.address);
+  });
+
   it("reuses param-identical rate/window modules from the node's own stack", () => {
     const plan = planNodeStack(
       [
