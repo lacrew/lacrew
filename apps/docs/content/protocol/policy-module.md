@@ -42,6 +42,22 @@ The router charges the module through `IValueRecorder.recordValue(agent, target,
 
 Windows are anchored at the first settled spend after the previous one lapsed. Value settled without escalation is at most `maxValue` within one window, and at most `2 × maxValue` across any span of `windowSeconds` that straddles two windows.
 
+### In every org by default
+
+`DeployOrg`, `DeployMockOrg` (and so `pnpm local`), the SDK's `deployOrg` and a sandbox org all put a `CumulativeValuePolicy` last in the default stack and bind it as the router's `valueRecorder`. The defaults:
+
+| Parameter           | Default                       | Override (`DeployOrg` / `DeployMockOrg` env) | Override (`deployOrg` / sandbox `genesis`) |
+| ------------------- | ----------------------------- | -------------------------------------------- | ------------------------------------------ |
+| `maxValue`          | 20 × the default per-call cap | `CUMULATIVE_MAX_VALUE`                       | `cumulativeValue.maxValue`                 |
+| `maxValuePerTarget` | 0 (off)                       | `CUMULATIVE_MAX_PER_TARGET`                  | `cumulativeValue.maxValuePerTarget`        |
+| `windowSeconds`     | 30 days                       | `CUMULATIVE_WINDOW`                          | `cumulativeValue.windowSeconds`            |
+
+`DeployOrg` refuses a `maxValue` below the default cap, which would escalate the first capped call. The module is one per org, so its per-payee budget applies to every agent and every payee alike, which is why it is off by default. The root is the exception in the reference deploys: `DeployMockOrg` and `deployOrg` bind it a stack without the budget, because a root has no parent to escalate to and a budget it crossed could only revert (`NoApprover`).
+
+### Setting a per-payee budget
+
+A per-payee budget is the answer to a recurring charge that creeps up in steps each below the cap. Set `maxValuePerTarget` to the amount that was approved for the recurring charge over the window (a 40 USDC monthly seat: 40 USDC per 30 days), and a payee that bills more than that escalates to the parent instead of settling. Since the module's parameters are immutable, a seat gets its own budget as its own stack: `POST /governance/propose-node-stack` with a `cumulative_value` module (`maxValue`, `maxValuePerTarget`, `windowSeconds`) deploys it, proposes `setNodePolicy`, and proposes `setNodeValueRecorder` so the router charges it. A crew blueprint does the same with a seat's `windowBudget`. Raising the approved amount later is a new module and a new proposal, which is the point: the change is approved, not drifted into.
+
 ### Per-epoch budget on `SpendCapPolicy`
 
 `SpendCapPolicy` can also budget per epoch, on the payroll cadence of `EpochStreamer`. `setEpochSchedule(epochStart, epochSeconds, defaultBudget)` turns it on (`epochSeconds = 0` turns it off), and `setAgentEpochBudget(agent, budget)` overrides one agent. Both are admin- or governor-gated, like `setAgentCap`. A spend escalates when it is over the per-call cap or when it would take the agent's settled value in the current epoch over its budget.
@@ -54,7 +70,7 @@ Policies budget the agent. A session key can be bounded on its own: `SessionRegi
 
 ## Per-node stacks
 
-`EscalationRouter` keeps a default `policy` plus optional `policyOf[node]` overrides (`setNodePolicy`). Propose checks the agent's stack; resolve checks the approver's stack. DeployMockOrg wires a worker stack (whitelist + spend cap + rate limit) and a manager stack (whitelist + spend cap, no rate limit).
+`EscalationRouter` keeps a default `policy` plus optional `policyOf[node]` overrides (`setNodePolicy`). Propose checks the agent's stack; resolve checks the approver's stack. DeployMockOrg wires a worker stack (time window + whitelist + spend cap + rate limit + cumulative value budget), a manager stack (whitelist + spend cap, no rate limit) and a root stack (the worker stack without the budget).
 
 ## TODO
 

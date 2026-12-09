@@ -58,7 +58,10 @@ Stacks bind per node through `EscalationRouter.setNodePolicy(node, module)`
 rate module the router never records into silently never trips — the
 per-node recorder exists to make that failure impossible.
 A node whose stack carries its own `CumulativeValuePolicy` needs
-`setNodeValueRecorder(node, module)` for the same reason. Both modules bind
+`setNodeValueRecorder(node, module)` for the same reason. The reference
+deploys put one `CumulativeValuePolicy` in the default stack and bind it as
+the global `valueRecorder` (30-day window, 20 × the default cap, per-target
+off), so a default org escalates a large spend split into calls under the cap. Both modules bind
 their recorder once (`setRecorder`, deployer-only), and every bound recorder
 is a protected target the router refuses to call on an agent's behalf.
 
