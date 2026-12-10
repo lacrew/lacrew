@@ -15,6 +15,8 @@ pnpm --filter @lacrew/docs build   # → out/
 | ---------------------------------------------- | ---------- | ---------------------------------------- |
 | `content/*.md`, `content/protocol/*.md`        | yes        | `/self-host`, `/protocol/…`              |
 | the repo's root `SPEC.md`                      | no         | `/spec`                                  |
+| the repo's root `QUICKSTART.md`                | no         | `/quickstart`                            |
+| the repo's root `QUICKSTART.md`                | no         | `/quickstart`                            |
 | TypeDoc over `@lacrew/sdk` and `@lacrew/flows` | no         | `/reference/sdk/…`, `/reference/flows/…` |
 
 `pnpm content` (run by both `dev` and `build`) generates the last two:

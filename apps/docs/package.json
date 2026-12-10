@@ -8,7 +8,7 @@
     "content": "node ./scripts/run-typedoc.mjs && node ./scripts/prepare-content.mjs",
     "dev": "pnpm content && next dev",
     "start": "pnpm dlx serve out",
-    "clean": "rm -rf out .next content/reference content/spec.md",
+    "clean": "rm -rf out .next content/reference content/spec.md content/quickstart.md",
     "lint": "node -e \"process.exit(0)\""
   },
   "dependencies": {

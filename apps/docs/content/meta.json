@@ -1,6 +1,7 @@
 {
   "pages": [
     "index",
+    "quickstart",
     "spec",
     "protocol",
     "---Build---",
