@@ -1,8 +1,9 @@
 /**
  * Turns generated markdown into Fumadocs content (PRD F1.14).
  *
- * Two sources are not written by hand and so are not checked in:
+ * Three sources are not written by hand and so are not checked in:
  *   - the repo's SPEC.md, published as `/spec`
+ *   - the repo's QUICKSTART.md, published as `/quickstart` (one text, shared with the README)
  *   - TypeDoc output under `content/reference/`
  *
  * Both need what every Fumadocs page needs: frontmatter with a title, links
@@ -84,6 +85,25 @@ function importSpec() {
     join(content, "spec.md"),
     frontmatter(title, "The normative interface surface, invariants, and conformance rules.") +
       body,
+  );
+}
+
+/**
+ * Publish the root QUICKSTART.md as a page. The README links to the same file,
+ * so the quickstart has one source.
+ */
+function importQuickstart() {
+  const src = join(repoRoot, "QUICKSTART.md");
+  if (!existsSync(src)) return;
+  const md = readFileSync(src, "utf8")
+    .replaceAll("](./apps/docs/content/self-host.md)", "](./self-host.md)")
+    .replace(/^#\s+.*\n+/, "");
+  writeFileSync(
+    join(content, "quickstart.md"),
+    frontmatter(
+      "Quickstart",
+      "A capped spend and an escalation on a local Anvil chain, with the expected output at each step.",
+    ) + md,
   );
 }
 
@@ -171,6 +191,7 @@ function writeReferenceMeta() {
 }
 
 importSpec();
+importQuickstart();
 flattenModuleDirs();
 renameReadmes();
 rewriteReference();

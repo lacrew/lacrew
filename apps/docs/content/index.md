@@ -10,6 +10,7 @@ LaCrew — the onchain org chart, budget, and escalation layer for AI agent team
 
 ## Start here
 
+- [Quickstart](./quickstart.md) — a capped spend and an escalation on a local chain, about ten minutes
 - [Protocol specification](./spec.md) — the normative interface surface, invariants, and conformance rules (v0.1 draft)
 - [Protocol overview](./protocol/overview.md) — the narrative introduction
 
