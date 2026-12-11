@@ -58,7 +58,7 @@ Wrote .lacrew/deployments-31337.json
   …
 }
 
-Deploy complete. Run: lacrew org --rpc
+Deploy complete. Run: pnpm --filter @lacrew/cli exec tsx src/index.ts org --rpc http://127.0.0.1:8545
 …
 LaCrew is set up locally: Anvil on http://127.0.0.1:8545, a mock org deployed.
 ```
@@ -67,7 +67,7 @@ You now have an org of three: a human root, a **manager** agent, and a **worker*
 
 **If it does not look like that:** see [Troubleshooting](#troubleshooting). The first message names the fix, and re-running `pnpm local` is safe: it picks up where it stopped and reuses a running Anvil.
 
-> The `lacrew org --rpc` hint at the end is not a command on your PATH. Every CLI call in this guide uses the long `pnpm --filter @lacrew/cli exec tsx src/index.ts …` form.
+The `Deploy complete` line is a command you can paste as it is, from the `lacrew/` directory. It prints the three seats of the org. Every CLI call in this guide uses that same long `pnpm --filter @lacrew/cli exec tsx src/index.ts …` form.
 
 ## 3. Start the orchestrator
 
@@ -143,13 +143,13 @@ Expected:
   "keyAddress": "0x455d8E774D3Ec30AfeFC4Cb9EBA54bd4945707C5",
   "maxValue": "200000000",
   "allowedTarget": "0xC7240d92d1bd7114fB3eeaDC9934d11AaCebe27a",
-  "intentId": "0",
+  "intentId": null,
   "verdict": "ALLOW",
   "txHash": "0x6730c41c121c004efba3a46f9f71cd29442a4331e30c8ec2e0623878addd4e66"
 }
 ```
 
-**`"verdict": "ALLOW"` is the point:** 30 USDC is under the 50 USDC cap, so it paid out at once with no human involved. `keyAddress` is a short-lived session key the worker used; it never held the root key.
+**`"verdict": "ALLOW"` is the point:** 30 USDC is under the 50 USDC cap, so it paid out at once with no human involved. `"intentId": null` is right: an intent is only opened when a spend escalates, and this one did not. `keyAddress` is a short-lived session key the worker used; it never held the root key.
 
 If your addresses differ from the ones above (the deploy was not on a fresh Anvil), use the `worker` and `x402Target` printed in step 2, or read them from `apps/cli/.lacrew/deployments-31337.json`.
 

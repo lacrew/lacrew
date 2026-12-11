@@ -29,7 +29,7 @@ import { cmdGas, flushGasReports, watchClientGas } from "./gas.js";
 import { loadEnvFile } from "./env.js";
 import { listTemplateIds, scaffoldTemplate } from "./scaffold.js";
 import { flagValue, hasFlag } from "./args.js";
-
+import { withIntentIdForVerdict } from "./proposeOutput.js";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 /** Anvil account #0 — public dev key; only ever used for `lacrew deploy --anvil`. */
 const ANVIL_DEPLOYER_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
@@ -233,7 +233,9 @@ function cmdDeploy(args: string[]): void {
     console.log(`Wrote .lacrew/deployments-${chainId}.json`);
     console.log(readFileSync(src, "utf8"));
   }
-  console.log("Deploy complete. Run: lacrew org --rpc");
+  console.log(
+    `Deploy complete. Run: pnpm --filter @lacrew/cli exec tsx src/index.ts org --rpc ${broadcastRpc}`,
+  );
 }
 
 async function main(): Promise<void> {
@@ -532,22 +534,26 @@ async function main(): Promise<void> {
           keyAddress: ephemeral.keyAddress,
           maxValue: maxValue.toString(),
           allowedTarget,
-          ...(await onchain.proposeIntent({
-            agent: agentAddr,
-            target: targetAddr,
-            value,
-            account: sessionAccount,
-          })),
+          ...withIntentIdForVerdict(
+            await onchain.proposeIntent({
+              agent: agentAddr,
+              target: targetAddr,
+              value,
+              account: sessionAccount,
+            }),
+          ),
         });
         return;
       }
 
       printJson(
-        await client.proposeIntent({
-          agent: agentAddr,
-          target: targetAddr,
-          value,
-        }),
+        withIntentIdForVerdict(
+          await client.proposeIntent({
+            agent: agentAddr,
+            target: targetAddr,
+            value,
+          }),
+        ),
       );
       return;
     }
