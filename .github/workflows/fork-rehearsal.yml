@@ -2,7 +2,7 @@ name: Fork rehearsal
 
 # Stage 0 of docs/deployment-plan.md: the real DeployOrg and DeployProtocol
 # scripts against Anvil forks of Ethereum Sepolia and Base Sepolia, then an
-# independent read-back of owners, governor and wiring. Nothing is broadcast to
+# independent read-only check (scripts/check-deployment.mjs). Nothing is broadcast to
 # a public chain and no key is used: the deployer is generated per run and
 # funded on the fork. Path-filtered to contract changes; it needs the public
 # testnet RPCs, so it is a separate workflow rather than a job in ci.yml.
@@ -14,6 +14,8 @@ on:
       - "contracts/script/**"
       - "contracts/foundry.toml"
       - "scripts/fork-rehearsal.mjs"
+      - "scripts/check-deployment.mjs"
+      - "scripts/write-deployment-record.mjs"
       - ".github/workflows/fork-rehearsal.yml"
   push:
     branches: [main]
@@ -22,6 +24,8 @@ on:
       - "contracts/script/**"
       - "contracts/foundry.toml"
       - "scripts/fork-rehearsal.mjs"
+      - "scripts/check-deployment.mjs"
+      - "scripts/write-deployment-record.mjs"
   workflow_dispatch:
 
 permissions:
