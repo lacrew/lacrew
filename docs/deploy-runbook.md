@@ -127,12 +127,29 @@ default, the `MarketplacePayments` governor and fee recipient). On Base mainnet 
 the asset must be canonical USDC, no mock may have been created, and the deployer must hold no role
 at all, so the check passes there only after the root has been rotated to its Safe.
 
-The rehearsal runs the same check on both forks. To repeat it later from a terminal, check out the
-commit named in the addresses file, then:
+The rehearsal runs the same check on both forks.
+
+To repeat it later from a terminal, first save the addresses file **outside the checkout**. The
+commit named in that file is the deployed source, and the file is committed only afterwards, so at
+that commit `contracts/deployments/<chainId>.json` is missing or holds an earlier deploy. Save the
+file of the run you are checking as `~/record-<chainId>.json`, from one of these:
+
+- the run's artifact **addresses-&lt;network&gt;-&lt;run id&gt;** (bottom of the run page), unzipped. This is
+  the only source when the check failed in the run.
+- the deploy branch, or `main` once the PR is merged (`main` holds the latest deploy of that chain; read it as `origin/main:…` below):
+
+  ```sh
+  git fetch origin
+  git show origin/deploy/<network>-<run id>:contracts/deployments/<chainId>.json > ~/record-<chainId>.json
+  ```
+
+Then check out the commit in the file's `deployment.commit` and pass the saved file with `--record`:
 
 ```sh
+git fetch origin
+git checkout <deployment.commit>
 (cd contracts && bash script/install-libs.sh && forge build)
-RPC_URL=<your RPC URL> node scripts/check-deployment.mjs <chainId>
+RPC_URL=<your RPC URL> node scripts/check-deployment.mjs <chainId> --record ~/record-<chainId>.json
 ```
 
 ## 4. Merge the PR
@@ -159,7 +176,7 @@ the `lacrew.xyz/protocol` page.
 - **Check the deployment failed**: the stack is on chain and its addresses are not published. Do
   not run the workflow again. The `FAIL` lines say what differs; the addresses file is the artifact
   **addresses-&lt;network&gt;-&lt;run id&gt;** on the run. An RPC error in a line is not a wrong
-  deploy: repeat the check from a terminal (section 3) before acting on it.
+  deploy: repeat the check from a terminal (section 3, with the artifact's file) before acting on it.
 - **Failure after "Deploy the org stack"**, including a failed commit or push in **Open the PR**: a
   stack exists on chain but no branch was pushed. Download the broadcast artifact for the addresses
   and ask for the record to be written from it.
