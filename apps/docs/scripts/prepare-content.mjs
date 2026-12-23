@@ -21,7 +21,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -190,8 +190,23 @@ function writeReferenceMeta() {
   }
 }
 
+/** A page without a description shows an arbitrary snippet in search results. */
+function requireDescriptions() {
+  const missing = walkMarkdown(content)
+    .filter((file) => !file.startsWith(reference))
+    .filter(
+      (file) =>
+        !/^---\n(?:.*\n)*?description: .+\n(?:.*\n)*?---\n/.test(readFileSync(file, "utf8")),
+    );
+  if (missing.length === 0) return;
+  console.error("[@lacrew/docs] these pages need a `description` in their frontmatter:");
+  for (const file of missing) console.error(`  ${relative(root, file)}`);
+  process.exit(1);
+}
+
 importSpec();
 importQuickstart();
+requireDescriptions();
 flattenModuleDirs();
 renameReadmes();
 rewriteReference();

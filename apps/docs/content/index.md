@@ -1,6 +1,6 @@
 ---
 title: "LaCrew docs"
-description: "Protocol spec, contract interfaces, SDK reference, and self-hosting guide for LaCrew."
+description: "Documentation for LaCrew, the open source protocol that gives AI agents onchain budgets, spending caps and approvals. Quickstart, spec, SDK and self-hosting."
 ---
 
 > Your agents. Their budgets. Your keys.

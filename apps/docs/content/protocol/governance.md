@@ -1,5 +1,6 @@
 ---
 title: "Governance"
+description: "Which changes need a vote, how low and high risk tiers differ, and how delays and the human veto protect budgets and rules."
 ---
 
 LaCrew splits decisions into two regimes and refuses to confuse them.

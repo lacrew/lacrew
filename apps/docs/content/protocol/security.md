@@ -1,5 +1,6 @@
 ---
 title: "Security model"
+description: "What a stolen agent key, a compromised orchestrator or a bad policy can and cannot do, and which protections are not built yet."
 ---
 
 Users do not buy composability. They buy **"my agents cannot rug me."**

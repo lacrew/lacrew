@@ -1,5 +1,6 @@
 ---
 title: "Flow & blueprint evals"
+description: "Test that a crew's guarantees still hold after you edit a flow. How to write and run evals for flows and blueprints."
 ---
 
 > A blueprint's guarantees live in the edges of a flow. An eval is what holds

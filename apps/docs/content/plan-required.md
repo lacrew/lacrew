@@ -1,5 +1,6 @@
 ---
 title: "Plan-required mode"
+description: "Make an agent post its plan before it can merge, publish or spend. How plan-required mode works and what counts as a plan."
 ---
 
 An agent can already post a `plan` into its crew's thread — a sentence saying

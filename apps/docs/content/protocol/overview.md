@@ -1,5 +1,6 @@
 ---
 title: "Protocol overview"
+description: "How LaCrew works onchain: an org chart of accounts, allowances that refill each epoch, and policies that check every payment."
 ---
 
 LaCrew encodes an organization as a tree of smart accounts with streaming allowances and stacked policy modules.

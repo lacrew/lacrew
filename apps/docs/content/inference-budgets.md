@@ -1,5 +1,6 @@
 ---
 title: "Inference cost budgets"
+description: "Cap what a crew spends on model calls. How inference budgets differ from onchain budgets, and how soft and hard limits behave."
 ---
 
 > **Onchain budget ≠ inference budget.** They bound different money, are

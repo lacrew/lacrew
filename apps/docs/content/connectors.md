@@ -1,5 +1,6 @@
 ---
 title: "Connectors"
+description: "Let a crew call outside HTTP services such as GitHub. How to register a connector, which routes it exposes, and how writes are gated by policy."
 ---
 
 A crew's work happens somewhere else. The dev crew's PRs are on GitHub, the
