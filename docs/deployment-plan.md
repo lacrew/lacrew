@@ -151,6 +151,10 @@ Rules:
    → ESCALATE → approval → proposal → vote → execution, plus session-key issue and revoke. This is
    the F0.8 exit criterion. Automate it as a CI job that runs against a chain ID on demand, so the
    same job proves testnet and mainnet.
+   **Automated for testnets:** `scripts/smoke-test.mjs <chainId>` (`pnpm smoke`), run by the
+   **Smoke test a deployment** workflow and, on forks, by the fork rehearsal. With the root as the
+   only human seat it finishes in one run; otherwise it resumes across the governance delays
+   ([runbook](./deploy-runbook.md) §5). It refuses mainnet chain ids.
 
 Steps 3–7 should end up as a **manually-dispatched GitHub Actions workflow**
 (`workflow_dispatch` with `chain` + `tag` inputs) for testnets. Then nobody has to remember the
@@ -168,7 +172,8 @@ loop, but runs the same script with the same assertions.
 - **Automated today:** `pnpm rehearse:fork` (`scripts/fork-rehearsal.mjs`) forks Ethereum Sepolia
   and Base Sepolia into local Anvils, runs `DeployOrg` and `DeployProtocol` with `--broadcast`
   from a freshly generated, fork-funded key, then runs the §5 step 5 check
-  (`scripts/check-deployment.mjs`) on each fork. The
+  (`scripts/check-deployment.mjs`) on each fork, and, if that passes, the §5 step 7 smoke test
+  (`scripts/smoke-test.mjs`). The
   `Fork rehearsal` workflow runs it on changes to `contracts/src`, `contracts/script` and
   `contracts/foundry.toml`. Still manual: the Base mainnet fork with real USDC, the incident
   playbook and the v1→v1.1 migration.
