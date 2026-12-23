@@ -275,5 +275,27 @@ jobs:
 
           Still open from docs/deployment-plan.md §5: the smoke test (step 7) and the lacrew.xyz/protocol page.
           EOF
-          gh pr create --base "${{ github.event.repository.default_branch }}" --head "$branch" \
-            --title "chore: record the $NETWORK deployment" --body-file "$RUNNER_TEMP/body.md"
+          # The stack is deployed and the branch pushed: a PR that cannot be opened
+          # here is opened by hand from the run summary, not a failed run.
+          base="${{ github.event.repository.default_branch }}"
+          title="chore: record the $NETWORK deployment"
+          if ! gh pr create --base "$base" --head "$branch" \
+            --title "$title" --body-file "$RUNNER_TEMP/body.md"; then
+            compare="${{ github.server_url }}/${{ github.repository }}/compare/$base...$branch?expand=1"
+            echo "::warning::Could not open the PR. Branch $branch is pushed: open the PR from the link in the run summary (docs/deploy-runbook.md, section 5)."
+            {
+              echo "## Open the deployment PR by hand"
+              echo
+              echo "The stack is deployed and \`$branch\` is pushed, but \`gh pr create\` failed (the step log says why)."
+              echo
+              echo "**[Open the PR]($compare)**"
+              echo
+              echo "Title: \`$title\`"
+              echo
+              echo "Body:"
+              echo
+              echo '```markdown'
+              cat "$RUNNER_TEMP/body.md"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

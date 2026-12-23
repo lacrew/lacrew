@@ -55,7 +55,12 @@ secret that is missing.
 ### 1.5 Let Actions open the PR
 
 **Settings** → **Actions** → **General** → scroll to **Workflow permissions** → tick **Allow
-GitHub Actions to create and approve pull requests** → **Save**.
+GitHub Actions to create and approve pull requests** → **Save**. If the box is greyed out, the
+organization setting of the same name (organization **Settings** → **Actions** → **General**) has to
+be ticked first.
+
+With the box off, a deploy still succeeds: the workflow pushes the branch, and you open the PR
+yourself from the link in the run summary (section 5).
 
 ### 1.6 Optional: other role addresses
 
@@ -89,10 +94,13 @@ Open the run (Actions → **Deploy contracts** → the newest row). Each step sh
 | Deploy MarketplacePayments                   | the protocol contract is created and its governor, fee recipient and token read back          |
 | Check sources on the explorer                | the explorer shows source for **every** created address; lists each one                       |
 | Write the addresses file / Sync @lacrew/core | `contracts/deployments/<chainId>.json` and `@lacrew/core` carry the new addresses             |
-| Open the PR                                  | a branch `deploy/<network>-<run id>` and a PR exist                                           |
+| Open the PR                                  | the branch `deploy/<network>-<run id>` is pushed, with a PR or a link to open one             |
 
 The run summary page also holds the artifact **broadcast-&lt;network&gt;-&lt;run id&gt;**: the forge
 receipts (the plan's deployment receipt). Download it from **Artifacts** at the bottom of the run.
+
+A green run with a warning on **Open the PR** means the PR still has to be opened by hand
+(section 5).
 
 To double-check by hand: open the PR → **Files changed** → copy any address into
 <https://sepolia.etherscan.io> (or <https://sepolia.basescan.org>) → **Contract** tab shows a green
@@ -114,8 +122,14 @@ the `lacrew.xyz/protocol` page.
 - **Source not verified**: the contracts exist but the explorer lacked source. Re-run the failed
   job once (**Re-run failed jobs**); if a deploy already happened, do not run a fresh one, since
   a re-run deploys a new stack. Verify the existing addresses from the artifact instead.
-- **Failure after "Deploy the org stack"**: a stack exists on chain but no PR. Download the
-  broadcast artifact for the addresses and ask for the record to be written from it.
+- **Green run, warning "Could not open the PR"**: the stack is deployed and the branch is pushed.
+  Do not run the workflow again. On the run summary page, under **Open the deployment PR by hand**,
+  click **Open the PR** → **Create pull request**, and paste the title and body shown there. Then
+  fix the cause for next time: usually the setting in step 1.5, otherwise the **Open the PR** step
+  log says what `gh pr create` rejected.
+- **Failure after "Deploy the org stack"**, including a failed commit or push in **Open the PR**: a
+  stack exists on chain but no branch was pushed. Download the broadcast artifact for the addresses
+  and ask for the record to be written from it.
 
 ## 6. After a deploy: retire the key
 
