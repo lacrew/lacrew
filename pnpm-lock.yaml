@@ -185,6 +185,9 @@ importers:
 
   .:
     devDependencies:
+      '@lacrew/core':
+        specifier: workspace:*
+        version: link:packages/core
       prettier:
         specifier: ^3.5.3
         version: 3.10.1
@@ -194,6 +197,9 @@ importers:
       typescript:
         specifier: ^7.0.0
         version: 7.0.2
+      viem:
+        specifier: ^2.55.2
+        version: 2.58.6(typescript@7.0.2)(zod@4.6.7)
 
   apps/cli:
     dependencies:
