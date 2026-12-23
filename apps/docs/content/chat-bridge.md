@@ -1,5 +1,6 @@
 ---
 title: "Supervising a crew from chat"
+description: "Answer a crew's questions from Slack or Telegram. What a chat message can do, what it can never do (approve a spend), and how to set up each channel."
 ---
 
 A crew that asks a question stops. Until someone answers it, nothing moves — which is

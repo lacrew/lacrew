@@ -1,5 +1,6 @@
 ---
 title: "Escalation flow"
+description: "What happens when an AI agent's payment is above its limit: the pending intent, who can approve it, and how it climbs to a person."
 ---
 
 Operational spend never votes. When a policy returns `ESCALATE`, the EscalationRouter opens a pending intent and walks the reporting line until a node with sufficient authority resolves it.

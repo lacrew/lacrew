@@ -1,5 +1,6 @@
 ---
 title: "Crew blueprints"
+description: "Ready-made AI agent crews as data: org chart, caps, grants, escalation steps and flows. How to list, read and install a crew blueprint."
 ---
 
 A blueprint is a vertical written down: the org chart, the per-seat caps and
@@ -7,7 +8,9 @@ grants, the escalation ladder, the constitutional changes, the flows the crew
 runs — and, for every "this must never happen", the layer that actually refuses
 it.
 
-Blueprints ship in `@lacrew/flows` and need no chain access to read:
+Blueprints ship in `@lacrew/flows` and need no chain access to read. Each one also has
+a page with its seats, caps and guardrails at
+[lacrew.xyz/templates](https://lacrew.xyz/templates).
 
 ```bash
 lacrew crews list

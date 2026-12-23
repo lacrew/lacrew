@@ -1,5 +1,6 @@
 ---
 title: "Dual control"
+description: "The four-eyes rule for AI agents: a second seat must agree before a merge, a write or a spend goes ahead. How to turn it on and what it does not stop."
 ---
 
 Policy bounds what a crew _may_ do. [Plan-required](./plan-required.md) bounds

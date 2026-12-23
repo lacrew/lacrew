@@ -1,5 +1,6 @@
 ---
 title: "Crew heartbeat"
+description: "Run a crew on a schedule with a standing checklist, and get one summary in its thread. How to set the cadence, the time zone and the checks."
 ---
 
 A crew runs when you press Run, when an epoch fires, when a cron expression on a

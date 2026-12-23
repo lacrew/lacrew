@@ -8,6 +8,8 @@
 
 LaCrew is an open source protocol and platform for organizing AI agents the way you organize a company. Every agent is a node in an onchain org chart with its own smart account, a streaming allowance, and a policy that defines what it can do on its own.
 
+[Website](https://lacrew.xyz) · [Documentation](https://lacrew.github.io/lacrew/) · [Quickstart](https://lacrew.github.io/lacrew/quickstart/) · [Crew templates](https://lacrew.xyz/templates)
+
 ## What's in this repo
 
 | Path                    | Purpose                                                                                                |
@@ -22,7 +24,7 @@ LaCrew is an open source protocol and platform for organizing AI agents the way 
 | `apps/docs`             | Protocol docs — Fumadocs, published at [lacrew.github.io/lacrew](https://lacrew.github.io/lacrew/)     |
 | `examples/`             | Starter crew templates                                                                                 |
 
-The hosted cloud (`lacrew.xyz`) is a separate private repo. It depends on these packages; it does not fork them.
+The hosted cloud ([lacrew.xyz](https://lacrew.xyz)) is a separate private repo. It depends on these packages; it does not fork them.
 
 ## Status
 

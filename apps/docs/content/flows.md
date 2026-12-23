@@ -1,5 +1,6 @@
 ---
 title: "Agent logic flows (`@lacrew/flows`)"
+description: "Write agent logic as a declarative pipeline of model calls, tools, branches and policy-gated spends, then run it with the orchestrator."
 ---
 
 Flows are declarative pipelines of agent logic — model calls, LaCrew tools,

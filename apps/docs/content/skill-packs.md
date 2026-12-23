@@ -1,5 +1,6 @@
 ---
 title: "Skill packs"
+description: "Install versioned know-how onto an agent's seat: how to review, install, update and remove a skill pack."
 ---
 
 A crew's directive has three parts: guidelines (the prose an `AGENTS.md` would

@@ -1,5 +1,6 @@
 ---
 title: "Crew P&L"
+description: "See what a crew cost in one report: onchain spend, model calls and connector calls over the same period."
 ---
 
 > **Reporting, not authority.** Nothing on this page approves a spend, releases

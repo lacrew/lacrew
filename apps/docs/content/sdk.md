@@ -1,5 +1,6 @@
 ---
 title: "SDK reference (`@lacrew/sdk`)"
+description: "Use the LaCrew TypeScript SDK: the mock client for demos, the onchain client, and the calls to propose, approve and read agent spending."
 ---
 
 Typed client for the LaCrew protocol. Prefer `createLacrewClient({ useMock: true })` for demos; switch to `createOnchainClient` when `ANVIL_RPC` + a deployer key are available.

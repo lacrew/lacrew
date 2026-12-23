@@ -1,5 +1,6 @@
 ---
 title: "IPolicyModule"
+description: "The IPolicyModule interface: how a policy returns ALLOW, DENY or ESCALATE, how modules stack, and how to write your own."
 ---
 
 The heart of the protocol. Modules stack on a node; first `DENY` wins; any `ESCALATE` routes upward.

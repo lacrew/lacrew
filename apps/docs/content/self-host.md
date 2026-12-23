@@ -1,5 +1,6 @@
 ---
 title: "Self-hosting"
+description: "Run LaCrew yourself: contracts on a local Anvil chain, the orchestrator, the database and the settings each one needs."
 ---
 
 Self-host loses nothing except convenience. The cloud is a thin commercial shell around the OSS core.

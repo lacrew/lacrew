@@ -1,5 +1,6 @@
 ---
 title: "External MCP servers"
+description: "Attach another MCP server so a crew can use its tools for GitHub, a browser or an internal API, with an allowlist and approval for writes."
 ---
 
 LaCrew serves MCP: the `lacrew_*` tools are how an agent reads the org chart,

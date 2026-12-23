@@ -1,5 +1,6 @@
 ---
 title: "Wallets"
+description: "Connect an agent to Coinbase AgentKit, Safe, MetaMask or GOAT wallets through one interface, while LaCrew decides what each seat may spend."
 ---
 
 An agent seat needs an address that can hold and spend funds. LaCrew does not
