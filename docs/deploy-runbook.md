@@ -1,7 +1,7 @@
 # Deploy runbook: contracts to a public testnet from GitHub
 
 Click-paths for running the release procedure of [deployment-plan.md](./deployment-plan.md) §5
-(build, dry run, broadcast, verify on the explorer, write the addresses file, open a PR) from the
+(build, dry run, broadcast, verify on the explorer, write the addresses file, check it against the chain, open a PR) from the
 **Deploy contracts** workflow (`.github/workflows/deploy-contracts.yml`). Testnets only: Ethereum
 Sepolia and Base Sepolia. Mainnet keeps a hardware-wallet signer and is not run from here.
 
@@ -94,6 +94,7 @@ Open the run (Actions → **Deploy contracts** → the newest row). Each step sh
 | Deploy MarketplacePayments                   | the protocol contract is created and its governor, fee recipient and token read back          |
 | Check sources on the explorer                | the explorer shows source for **every** created address; lists each one                       |
 | Write the addresses file / Sync @lacrew/core | `contracts/deployments/<chainId>.json` and `@lacrew/core` carry the new addresses             |
+| Check the deployment                         | a read-only check of the addresses file against the chain (below)                             |
 | Open the PR                                  | the branch `deploy/<network>-<run id>` is pushed, with a PR or a link to open one             |
 
 The run summary page also holds the artifact **broadcast-&lt;network&gt;-&lt;run id&gt;**: the forge
@@ -105,6 +106,34 @@ A green run with a warning on **Open the PR** means the PR still has to be opene
 To double-check by hand: open the PR → **Files changed** → copy any address into
 <https://sepolia.etherscan.io> (or <https://sepolia.basescan.org>) → **Contract** tab shows a green
 check and the source.
+
+### The deployment check
+
+**Check the deployment** runs `scripts/check-deployment.mjs`, the independent check of plan §5
+step 5. It holds no key and sends nothing. It reads `contracts/deployments/<chainId>.json` and
+asserts, one `ok` or `FAIL` line each:
+
+- every contract's `governor` is the GovernanceModule, none is pending, and the whitelist and
+  spend cap `admin` is zero or the governor (the rate limit and window budget policies keep an
+  `admin` that is inert once their recorder is locked, so the lock is checked)
+- the stack is wired to itself: Treasury, EscalationRouter, EpochStreamer, SessionRegistry, the
+  recorders and both policy stacks
+- the deployer, taken from the sender of the deploy transactions, has no bootstrap authority left
+- every created contract's runtime bytecode equals `contracts/out/`, ignoring immutables and the
+  metadata hash
+
+On testnets the asset is `MockUSDC`, and the deployer is expected to be the human root (and, by
+default, the `MarketplacePayments` governor and fee recipient). On Base mainnet (chain 8453 only)
+the asset must be canonical USDC, no mock may have been created, and the deployer must hold no role
+at all, so the check passes there only after the root has been rotated to its Safe.
+
+The rehearsal runs the same check on both forks. To repeat it later from a terminal, check out the
+commit named in the addresses file, then:
+
+```sh
+(cd contracts && bash script/install-libs.sh && forge build)
+RPC_URL=<your RPC URL> node scripts/check-deployment.mjs <chainId>
+```
 
 ## 4. Merge the PR
 
@@ -127,6 +156,10 @@ the `lacrew.xyz/protocol` page.
   click **Open the PR** → **Create pull request**, and paste the title and body shown there. Then
   fix the cause for next time: usually the setting in step 1.5, otherwise the **Open the PR** step
   log says what `gh pr create` rejected.
+- **Check the deployment failed**: the stack is on chain and its addresses are not published. Do
+  not run the workflow again. The `FAIL` lines say what differs; the addresses file is the artifact
+  **addresses-&lt;network&gt;-&lt;run id&gt;** on the run. An RPC error in a line is not a wrong
+  deploy: repeat the check from a terminal (section 3) before acting on it.
 - **Failure after "Deploy the org stack"**, including a failed commit or push in **Open the PR**: a
   stack exists on chain but no branch was pushed. Download the broadcast artifact for the addresses
   and ask for the record to be written from it.
