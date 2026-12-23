@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { DocsBody, DocsDescription, DocsPage, DocsTitle } from "fumadocs-ui/layouts/docs/page";
 import { createRelativeLink } from "fumadocs-ui/mdx";
 import { getMDXComponents } from "@/components/mdx";
+import { isPlaceholder, pageDescription, pageUrl } from "@/lib/seo";
 import { source } from "@/lib/source";
 
 type PageParams = { params: Promise<{ slug?: string[] }> };
@@ -40,10 +41,23 @@ export async function generateMetadata(props: PageParams): Promise<Metadata> {
   const page = source.getPage(slug);
   if (!page) notFound();
 
+  const url = pageUrl(page.url);
+  const description = pageDescription(page);
   return {
-    // The home page is already called "LaCrew docs"; the title template would
-    // otherwise say it twice.
+    // The home page's title already ends with the site's name; the title
+    // template would otherwise say it twice.
     title: page.url === "/" ? { absolute: page.data.title } : page.data.title,
-    description: page.data.description,
+    description,
+    ...(isPlaceholder(page) ? { robots: { index: false, follow: true } } : {}),
+    // One address per page: the export also answers at `/slug` and `/slug.html`.
+    alternates: { canonical: url },
+    openGraph: {
+      type: "article",
+      siteName: "LaCrew docs",
+      title: page.data.title,
+      description,
+      url,
+    },
+    twitter: { card: "summary", site: "@lacrewxyz" },
   };
 }

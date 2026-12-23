@@ -3,13 +3,13 @@ import type { Metadata } from "next";
 import { DocsLayout } from "fumadocs-ui/layouts/docs";
 import { Provider } from "@/components/provider";
 import { baseOptions } from "@/lib/layout.shared";
+import { siteDescription } from "@/lib/seo";
 import { source } from "@/lib/source";
 import "./global.css";
 
 export const metadata: Metadata = {
   title: { default: "LaCrew docs", template: "%s · LaCrew docs" },
-  description:
-    "Protocol spec, contract interfaces, SDK reference, and self-hosting guide for LaCrew.",
+  description: siteDescription,
 };
 
 // Every route on this site is a docs page, so the sidebar lives in the root

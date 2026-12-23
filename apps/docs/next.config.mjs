@@ -1,5 +1,5 @@
 import { createMDX } from "fumadocs-mdx/next";
-import { basePath } from "./base-path.mjs";
+import { basePath, origin } from "./base-path.mjs";
 
 const withMDX = createMDX();
 
@@ -14,7 +14,7 @@ const config = {
   reactStrictMode: true,
   // next/link applies basePath on its own; the search client fetches its index
   // by hand, so it needs the prefix as a value.
-  env: { NEXT_PUBLIC_DOCS_BASE_PATH: basePath },
+  env: { NEXT_PUBLIC_DOCS_BASE_PATH: basePath, DOCS_SITE_URL: `${origin}${basePath}` },
   images: { unoptimized: true },
 };
 
