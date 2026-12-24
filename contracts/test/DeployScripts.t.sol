@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
 import {DeployOrg} from "../script/DeployOrg.s.sol";
+import {DeployMockOrg} from "../script/DeployMockOrg.s.sol";
 import {DeployProtocol} from "../script/DeployProtocol.s.sol";
 import {DeployConfig} from "../script/DeployConfig.sol";
 import {MockUSDC} from "../src/mocks/MockUSDC.sol";
@@ -59,6 +60,13 @@ contract DeployScriptsTest is Test {
         vm.chainId(DeployConfig.BASE);
         vm.expectRevert(abi.encodeWithSelector(DeployConfig.MockAssetOnRealChain.selector, DeployConfig.BASE));
         org.execute(_org(true, address(0)));
+    }
+
+    function test_demoScriptRefusesMockOnBase() public {
+        DeployMockOrg demo = new DeployMockOrg();
+        vm.chainId(DeployConfig.BASE);
+        vm.expectRevert(abi.encodeWithSelector(DeployConfig.MockAssetOnRealChain.selector, DeployConfig.BASE));
+        demo.run();
     }
 
     function test_refusesMockOnUnlistedChain() public {
