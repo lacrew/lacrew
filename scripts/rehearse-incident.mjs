@@ -13,7 +13,8 @@
  *   2. Compromised root: a second human rotates the root, then removes what the old
  *      key still holds.
  *
- * Nothing is broadcast to a public chain. Every account is freshly generated, funded
+ * Nothing is broadcast to a public chain, and forge's receipts and cache go to a
+ * temporary directory, so `contracts/broadcast` is left alone. Every account is freshly generated, funded
  * on the fork only, and impersonated there; a blocked action is checked twice, for
  * its revert reason (`eth_call`) and as a mined transaction that fails.
  *
@@ -23,7 +24,8 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -42,6 +44,10 @@ const CHAINS = {
   },
 };
 
+// Forge keys its receipts by chain id, and a fork reports the real chain's.
+const scratch = mkdtempSync(join(tmpdir(), "lacrew-incident-"));
+process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
+
 const USDC = 1_000_000n;
 const FUNDING = 10_000n * USDC;
 const SPEND_CAP = 50n * USDC;
@@ -54,6 +60,7 @@ const EXPIRED = "4";
 const HUMAN_ROOT_KIND = 0;
 const MANAGER_KIND = 1;
 const WORKER_KIND = 2;
+const AGENT_SEAT = 2;
 const ALL_SCOPES = 3;
 
 let rpcUrl = "";
@@ -202,6 +209,8 @@ function deployOrg(chain, root) {
     {
       env: {
         ...process.env,
+        FOUNDRY_BROADCAST: join(scratch, "broadcast"),
+        FOUNDRY_CACHE_PATH: join(scratch, "cache"),
         HUMAN_ROOT: root.address,
         DEPLOY_MOCK_ASSET: "true",
         DEFAULT_SPEND_CAP: String(SPEND_CAP),
@@ -209,7 +218,7 @@ function deployOrg(chain, root) {
     },
   );
   if (r.status !== 0) throw new Error(`DeployOrg failed:\n${r.stdout}\n${r.stderr}`);
-  const broadcast = join(contracts, "broadcast", "DeployOrg.s.sol", String(chain.id));
+  const broadcast = join(scratch, "broadcast", "DeployOrg.s.sol", String(chain.id));
   const { transactions } = JSON.parse(readFileSync(join(broadcast, "run-latest.json"), "utf8"));
   const made = {};
   for (const tx of transactions) {
@@ -347,6 +356,13 @@ async function containAndRecover(chain) {
   await send(root, org.router, "pause()");
   check(flag(org.treasury, "paused()(bool)"), "Treasury is paused (by the second human)");
   check(flag(org.router, "paused()(bool)"), "EscalationRouter is paused (by the root)");
+  const queued = uint(org.router, "nextIntentId()(uint256)");
+  await send(key, ...spend(org, worker, payee, SPEND_CAP + USDC));
+  check(
+    uint(org.router, "nextIntentId()(uint256)") === queued + 1n,
+    "a pause does not stop an over-cap spend being queued for approval",
+  );
+  await send(manager, org.router, "resolve(uint256,bool)", queued, false);
   await blocked(
     "the session key cannot spend",
     key,
@@ -517,11 +533,9 @@ async function containAndRecover(chain) {
     !flag(org.treasury, "paused()(bool)") && !flag(org.router, "paused()(bool)"),
     "both contracts are unpaused through governance",
   );
-  await blocked(
-    "after unpause the revoked key is still refused",
-    key,
-    "InvalidSession(address,address)",
-    ...spend(org, manager, payee, USDC),
+  check(
+    !flag(org.sessions, "isKeyValid(address,address)(bool)", worker, key),
+    "after unpause the revoked key is still invalid",
   );
   await blocked(
     "after unpause the agent is still deactivated",
@@ -537,18 +551,21 @@ async function compromisedRoot(chain) {
   step("Compromised root: setup (second org)");
   const o = await fundedOrg(chain);
   const { org, root: oldRoot, partner, manager, worker, key, payee } = o;
-  const newRoot = (await account()).address;
-  const rotation = [
+  // The playbook names a seated human as the new root.
+  const newRoot = partner;
+  const fresh = (await account()).address;
+  const attacker = (await account()).address;
+  const rotationTo = (to) => [
     org.gov,
     "rotateRoot(address,address[])",
-    newRoot,
+    to,
     `[${org.registry},${org.sessions}]`,
   ];
 
-  step("Known limit: a root that moves first can block its own rotation");
-  const snapshot = await must("evm_snapshot", []);
+  step("Known limits: what a root can do if it moves first");
+  let snapshot = await must("evm_snapshot", []);
   await send(oldRoot, org.gov, "setQuorumHumanYes(uint256)", MAX_UINT);
-  const stuck = await propose(org, partner, rotation);
+  const stuck = await propose(org, partner, rotationTo(newRoot));
   await waitOut(org);
   await blocked(
     "with the human quorum raised, the partner alone cannot rotate",
@@ -560,10 +577,52 @@ async function compromisedRoot(chain) {
   );
   await must("evm_revert", [snapshot]);
 
-  step("Pause, then rotate the root");
+  snapshot = await must("evm_snapshot", []);
+  await send(partner, org.treasury, "pause()");
+  await send(oldRoot, org.gov, "setTiming(uint256,uint256)", 3600, 0);
+  const liquid = uint(org.treasury, "liquidBalance()(uint256)");
+  const drain = await propose(org, oldRoot, [
+    org.treasury,
+    "withdraw(address,uint256)",
+    attacker,
+    liquid,
+  ]);
+  await warp(3601);
+  await execute(org, oldRoot, drain, "withdraw");
+  check(
+    balance(org, attacker) === liquid,
+    "with the timing shortened, a paused treasury is drained after one hour without a veto",
+  );
+  await must("evm_revert", [snapshot]);
+
+  snapshot = await must("evm_snapshot", []);
+  const toFresh = await propose(org, partner, rotationTo(fresh));
+  await send(oldRoot, org.gov, "setVotingPower(address,uint256,uint8)", fresh, 1, AGENT_SEAT);
+  await waitOut(org);
+  await blocked(
+    "the old root blocks a rotation to an unseated address by giving it an agent seat",
+    partner,
+    "ActionFailed(address)",
+    org.gov,
+    "execute(uint256)",
+    toFresh,
+  );
+  await must("evm_revert", [snapshot]);
+
+  step("Pause, veto what the old key opened, then rotate the root");
+  // What the old key does before anyone notices.
+  await send(oldRoot, org.sessions, "setIssuer(address)", attacker);
+  const planted = await propose(org, oldRoot, [
+    org.treasury,
+    "withdraw(address,uint256)",
+    attacker,
+    uint(org.treasury, "liquidBalance()(uint256)"),
+  ]);
   await send(partner, org.treasury, "pause()");
   await send(partner, org.router, "pause()");
-  const id = await propose(org, partner, rotation);
+  await send(partner, org.gov, "veto(uint256)", planted);
+  check(proposalState(org, planted) === VETOED, "the old key's pending withdrawal is vetoed");
+  const id = await propose(org, partner, rotationTo(newRoot));
   await blocked(
     "the outgoing root cannot veto its replacement",
     oldRoot,
@@ -588,7 +647,6 @@ async function compromisedRoot(chain) {
       same(read(org.sessions, "humanRoot()(address)"), newRoot),
     "governance, org chart and session registry all name the new root",
   );
-  check(same(read(org.sessions, "issuer()(address)"), newRoot), "the session issuer followed");
   check(uint(org.gov, "votingPower(address)(uint256)", oldRoot) === 0n, "the old key has no seat");
   await blocked(
     "the old key cannot issue sessions",
@@ -605,7 +663,25 @@ async function compromisedRoot(chain) {
   );
 
   step("What the rotation leaves behind");
-  const humans = [partner, newRoot];
+  const humans = [newRoot];
+  check(
+    same(read(org.sessions, "issuer()(address)"), attacker),
+    "an issuer the old key named survives the rotation",
+  );
+  await send(newRoot, org.sessions, "setIssuer(address)", newRoot);
+  await blocked(
+    "after setIssuer that address cannot issue sessions",
+    attacker,
+    "NotAuthorized(address)",
+    org.sessions,
+    "issue(address,address,uint64,uint256,uint256,address)",
+    worker,
+    attacker,
+    MAX_UINT >> 192n,
+    ALL_SCOPES,
+    MAX_UINT,
+    "0x0000000000000000000000000000000000000000",
+  );
   check(
     flag(org.sessions, "isKeyValid(address,address)(bool)", worker, key),
     "a session the old root issued is still valid",
@@ -634,6 +710,18 @@ async function compromisedRoot(chain) {
   check(
     same(read(org.router, "policyOf(address)(address)", newRoot), rootStack),
     "the new root has the root policy stack",
+  );
+  await govern(
+    org,
+    humans,
+    org.router,
+    "setNodePolicy(address,address)",
+    oldRoot,
+    "0x0000000000000000000000000000000000000000",
+  );
+  check(
+    BigInt(read(org.router, "policyOf(address)(address)", oldRoot)) === 0n,
+    "the old key's policy binding is cleared",
   );
 
   step("Recover the treasury through the new root");
