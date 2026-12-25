@@ -76,6 +76,14 @@ This needs a second human who is seated **before** the incident. With the root a
 human, whoever holds its key is the whole electorate and nothing onchain recovers the org. Make
 the root a multisig (Safe) so that one leaked key is not enough.
 
+The other humans' combined yes weight must also **exceed** the root's weight. The outgoing root
+can still vote no on its own rotation, and a High-tier proposal passes only with more human yes
+than no weight: at equal weight (2 against 2) the rotation closes as `Defeated`, and `execute`
+does not revert. Set the weights up before the incident, for example with a governance proposal
+calling `admitHuman(partner, 3)` against a root of weight 2. It cannot be done afterwards: the
+root can veto that proposal or vote it down, and an open rotation keeps the weights it was
+created with.
+
 1. A second human **pauses** both contracts and **vetoes every open proposal** they did not
    agree to, including ones opened before the incident was noticed. The compromised key's own yes
    can carry a proposal, and a pause does not stop a withdrawal. Keep vetoing new ones until the
@@ -83,7 +91,8 @@ the root a multisig (Safe) so that one leaked key is not enough.
    before it.
 2. They **propose** `GovernanceModule.rotateRoot(newRoot, [OrgRegistry, SessionRegistry])`, vote
    yes and execute after the timelock. Once another human has voted yes, the outgoing root
-   cannot veto it. Name a **seated human** as `newRoot` (their own address, if their node sits
+   cannot veto it, but it can still vote no, so the yes weight must exceed the root's (see
+   above). Read the proposal state to confirm it executed. Name a **seated human** as `newRoot` (their own address, if their node sits
    directly under the root): the old key cannot turn that address into an agent seat. Seat
    a new second human afterwards.
 3. **Clean up** what rotation does not move:
