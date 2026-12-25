@@ -13,6 +13,7 @@
     "local:stop": "node scripts/local-setup.mjs --stop",
     "rehearse:fork": "node scripts/fork-rehearsal.mjs",
     "check:deployment": "node scripts/check-deployment.mjs",
+    "rehearse:migration": "node scripts/rehearse-migration.mjs",
     "build": "turbo run build",
     "dev": "turbo run dev --filter=@lacrew/orchestrator",
     "dev:sandbox": "pnpm --filter @lacrew/orchestrator dev:sandbox",
