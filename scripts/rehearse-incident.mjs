@@ -56,6 +56,7 @@ const MAX_UINT = (1n << 256n) - 1n;
 const HIGH = 1;
 const EXECUTED = "1";
 const VETOED = "2";
+const DEFEATED = "3";
 const EXPIRED = "4";
 const HUMAN_ROOT_KIND = 0;
 const MANAGER_KIND = 1;
@@ -606,6 +607,32 @@ async function compromisedRoot(chain) {
     org.gov,
     "execute(uint256)",
     toFresh,
+  );
+  await must("evm_revert", [snapshot]);
+
+  const weight = (who) => uint(org.gov, "votingPower(address)(uint256)", who);
+  snapshot = await must("evm_snapshot", []);
+  check(weight(oldRoot) === 2n && weight(partner) === 2n, "the root and partner weigh 2 each");
+  const tied = await propose(org, partner, rotationTo(newRoot));
+  await send(oldRoot, org.gov, "vote(uint256,bool)", tied, false);
+  await waitOut(org);
+  await send(partner, org.gov, "execute(uint256)", tied);
+  check(
+    proposalState(org, tied) === DEFEATED &&
+      same(read(org.gov, "humanRoot()(address)"), oldRoot),
+    "at equal weight the old root's no vote defeats the rotation, without a revert",
+  );
+  await must("evm_revert", [snapshot]);
+
+  snapshot = await must("evm_snapshot", []);
+  await govern(org, [oldRoot, partner], org.gov, "admitHuman(address,uint256)", partner, 3);
+  const outweighed = await propose(org, partner, rotationTo(newRoot));
+  await send(oldRoot, org.gov, "vote(uint256,bool)", outweighed, false);
+  await waitOut(org);
+  await execute(org, partner, outweighed, "rotateRoot");
+  check(
+    same(read(org.gov, "humanRoot()(address)"), newRoot),
+    "a partner weighted to 3 beforehand rotates the root despite its no vote",
   );
   await must("evm_revert", [snapshot]);
 
