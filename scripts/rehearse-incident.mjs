@@ -14,9 +14,9 @@
  *      key still holds.
  *
  * Nothing is broadcast to a public chain, and forge's receipts and cache go to a
- * temporary directory, so `contracts/broadcast` is left alone. Every account is freshly generated, funded
- * on the fork only, and impersonated there; a blocked action is checked twice, for
- * its revert reason (`eth_call`) and as a mined transaction that fails.
+ * temporary directory, so `contracts/broadcast` is left alone. Every account is freshly
+ * generated, funded on the fork only, and impersonated there; a blocked action is
+ * checked twice, for its revert reason (`eth_call`) and as a mined transaction that fails.
  *
  * Env: SEPOLIA_FORK_URL, BASE_SEPOLIA_FORK_URL (public RPCs by default),
  *      REHEARSAL_PORT (Anvil port, default 8660).
@@ -612,6 +612,19 @@ async function compromisedRoot(chain) {
   step("Pause, veto what the old key opened, then rotate the root");
   // What the old key does before anyone notices.
   await send(oldRoot, org.sessions, "setIssuer(address)", attacker);
+  const issueFor = (agent) =>
+    send(
+      oldRoot,
+      org.sessions,
+      "issue(address,address,uint64,uint256,uint256,address)",
+      agent,
+      attacker,
+      MAX_UINT >> 192n,
+      ALL_SCOPES,
+      MAX_UINT,
+      "0x0000000000000000000000000000000000000000",
+    );
+  await issueFor(newRoot);
   const planted = await propose(org, oldRoot, [
     org.treasury,
     "withdraw(address,uint256)",
@@ -690,6 +703,17 @@ async function compromisedRoot(chain) {
   check(
     !flag(org.sessions, "isKeyValid(address,address)(bool)", worker, key),
     "the new root revokes it",
+  );
+  check(
+    flag(org.sessions, "isKeyValid(address,address)(bool)", newRoot, attacker),
+    "a key the old root issued for the new root itself survives the rotation",
+  );
+  for (const s of sessionsOf(org, newRoot)) {
+    await send(newRoot, org.sessions, "revoke(uint256)", s);
+  }
+  check(
+    !flag(org.sessions, "isKeyValid(address,address)(bool)", newRoot, attacker),
+    "the new root revokes that one too",
   );
   check(
     same(read(org.streamer, "operator()(address)"), oldRoot),

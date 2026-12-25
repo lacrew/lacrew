@@ -89,8 +89,10 @@ the root a multisig (Safe) so that one leaked key is not enough.
 3. **Clean up** what rotation does not move:
    - **Session issuer:** if the old key named another one (`SessionRegistry.issuer()`), it
      survives the rotation. The new root calls `setIssuer(newRoot)` directly.
-   - **Sessions** the old key or its issuer opened stay valid. Revoke every session on every
-     agent (`SessionIssued` events), including ones opened during the incident.
+   - **Sessions** the old key or its issuer opened stay valid. Revoke every session (find them
+     in the `SessionIssued` events), including ones opened during the incident. Do not stop at
+     agents: the root can issue a key for any address, `newRoot` included, and that key then
+     proposes as the new root.
    - **Payroll:** the old key is still the `EpochStreamer` operator. Propose
      `setOperator(newRoot)`, then check the grants.
    - **Root policy stack:** it is bound to the old address. Propose
@@ -104,8 +106,8 @@ the root a multisig (Safe) so that one leaked key is not enough.
 **Known limits:** until it loses its seat, the root keeps its direct admin over governance
 parameters and agent seats. A multisig root is the defence against all three:
 
-- Raising `quorumHumanYes` to all human voting weight before the rotation is _proposed_ means a
-  rotation needs the compromised key's own yes and cannot pass. An open proposal keeps the quorum
+- Raising `quorumHumanYes` above the other humans' combined voting weight before the rotation is
+  _proposed_ means it needs the compromised key's own yes and cannot pass. An open proposal keeps the quorum
   it was created with, so propose the rotation early.
 - `setTiming(1 hours, 0)` before proposing a withdrawal leaves the other humans one hour to veto
   it, pause or not. Watch `TimingUpdated`.
