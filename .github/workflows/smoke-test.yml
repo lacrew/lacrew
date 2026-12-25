@@ -1,0 +1,67 @@
+name: Smoke test a deployment
+
+# Plan §5 step 7 of docs/deployment-plan.md, run from the Actions tab against a
+# public testnet stack recorded in contracts/deployments/<chainId>.json:
+# scripts/smoke-test.mjs. It sends real testnet transactions.
+# Click-path: docs/deploy-runbook.md.
+#
+# Secrets (Settings → Secrets and variables → Actions), never printed:
+#   DEPLOYER_PRIVATE_KEY   the org's human root, i.e. the key that deployed it
+#   SEPOLIA_RPC_URL        needed for network=sepolia
+#   BASE_SEPOLIA_RPC_URL   needed for network=base-sepolia
+#
+# Mainnet is not offered here: the plan keeps a hardware-wallet signer in the loop.
+
+on:
+  workflow_dispatch:
+    inputs:
+      network:
+        description: Public testnet to test
+        type: choice
+        required: true
+        options:
+          - sepolia
+          - base-sepolia
+      run_id:
+        description: Only to continue an unfinished run, the run id it printed
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+# Shared with the deploy workflow: both send from the deployer key.
+concurrency:
+  group: deploy-contracts-${{ inputs.network }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Smoke test ${{ inputs.network }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @lacrew/core build
+
+      # "Re-run jobs" keeps github.run_id, so it continues the same run.
+      - name: Smoke test
+        env:
+          DEPLOYER_PRIVATE_KEY: ${{ secrets.DEPLOYER_PRIVATE_KEY }}
+          SEPOLIA_RPC_URL: ${{ secrets.SEPOLIA_RPC_URL }}
+          BASE_SEPOLIA_RPC_URL: ${{ secrets.BASE_SEPOLIA_RPC_URL }}
+          NETWORK: ${{ inputs.network }}
+          RUN_ID: ${{ inputs.run_id || format('gh-{0}', github.run_id) }}
+        run: |
+          case "$NETWORK" in
+            sepolia)      id=11155111 ;;
+            base-sepolia) id=84532 ;;
+            *) echo "::error::unknown network $NETWORK"; exit 1 ;;
+          esac
+          node scripts/smoke-test.mjs "$id" --run "$RUN_ID"
