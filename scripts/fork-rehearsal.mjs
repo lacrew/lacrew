@@ -9,10 +9,8 @@
  * Per chain it forks the testnet into a throwaway Anvil, funds a freshly
  * generated key on the fork (no real key, nothing is broadcast to the public
  * chain), runs the real DeployOrg and DeployProtocol scripts with --broadcast,
- * and then re-reads the chain with `cast` independently of the script's own
- * post-conditions: owners and governor on every contract, the wiring between
- * Treasury / EscalationRouter / registries / policies, and that the bootstrap
- * deployer can no longer call any bootstrap setter.
+ * writes the deployment record to a temporary file and checks it against the fork with
+ * scripts/check-deployment.mjs, independently of the scripts' own post-conditions.
  *
  * Env: SEPOLIA_FORK_URL, BASE_SEPOLIA_FORK_URL (public RPCs by default),
  *      REHEARSAL_PORT (first Anvil port, default 8645).
@@ -20,11 +18,14 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkDeployment } from "./check-deployment.mjs";
 
-const contracts = join(dirname(fileURLToPath(import.meta.url)), "..", "contracts");
+const scripts = dirname(fileURLToPath(import.meta.url));
+const contracts = join(scripts, "..", "contracts");
 
 const CHAINS = {
   sepolia: {
@@ -39,18 +40,15 @@ const CHAINS = {
   },
 };
 
-const ZERO = "0x0000000000000000000000000000000000000000";
 const SPEND_CAP = "50000000";
 const sh = (cmd, args, opts = {}) =>
   spawnSync(cmd, args, { cwd: contracts, encoding: "utf8", ...opts });
 
-function cast(args, from) {
-  const r = sh("cast", from ? [...args, "--from", from] : args);
+function cast(args) {
+  const r = sh("cast", args);
   if (r.status !== 0) throw new Error(`cast ${args.join(" ")}: ${(r.stderr || "").trim()}`);
   return r.stdout.trim();
 }
-const lc = (s) => String(s).toLowerCase();
-const addr = (a, sig) => lc(cast(["call", a, sig, "--rpc-url", rpc]));
 let rpc = "";
 
 async function waitForRpc(url) {
@@ -92,12 +90,25 @@ function deploy(script, env, key) {
       "utf8",
     ),
   );
-  const out = {};
-  for (const tx of run.transactions) {
-    if (tx.transactionType === "CREATE" && tx.contractName)
-      out[tx.contractName] ??= tx.contractAddress;
+  return run.transactions.find((tx) => tx.contractName === "MockUSDC")?.contractAddress;
+}
+
+/** The read-only check of §5 step 5, on the publish step's record file. */
+function verify(chain, expected) {
+  const dir = mkdtempSync(join(tmpdir(), "lacrew-rehearsal-"));
+  const file = join(dir, `${chain.id}.json`);
+  try {
+    const r = spawnSync(
+      process.execPath,
+      [join(scripts, "write-deployment-record.mjs"), String(chain.id), "--out", file],
+      { stdio: "inherit" },
+    );
+    if (r.status !== 0) throw new Error(`write-deployment-record.mjs failed (exit ${r.status})`);
+    const record = JSON.parse(readFileSync(file, "utf8"));
+    return checkDeployment({ record, chainId: chain.id, rpcUrl: rpc, expected });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  return out;
 }
 
 async function rehearse(chain) {
@@ -127,7 +138,7 @@ async function rehearse(chain) {
     }
 
     console.log(`\n${chain.name} fork: DeployOrg`);
-    const org = deploy(
+    const asset = deploy(
       "DeployOrg",
       {
         CHAIN: String(chain.id),
@@ -138,161 +149,24 @@ async function rehearse(chain) {
       deployer.private_key,
     );
     console.log(`\n${chain.name} fork: DeployProtocol`);
-    const proto = deploy(
+    deploy(
       "DeployProtocol",
       {
         CHAIN: String(chain.id),
         MARKETPLACE_GOVERNOR: governor.address,
         PLATFORM_FEE_RECIPIENT: feeRecipient.address,
-        DEPLOY_MOCK_ASSET: "true",
+        ASSET: asset,
       },
       deployer.private_key,
     );
 
-    const d = lc(deployer.address);
-    const gov = lc(org.GovernanceModule);
     console.log(`\n${chain.name} fork: post-deploy state`);
-    for (const [n, a] of Object.entries({ ...org, ...proto })) {
-      check(cast(["code", a, "--rpc-url", rpc]).length > 4, `${n} has code`);
-    }
-
-    // Owners and governor.
-    check(addr(org.OrgRegistry, "root()(address)") === d, "OrgRegistry.root is the human root");
-    check(
-      addr(org.GovernanceModule, "humanRoot()(address)") === d,
-      "GovernanceModule.humanRoot is the human root",
+    failures.push(
+      ...verify(chain, {
+        governor: governor.address,
+        feeRecipient: feeRecipient.address,
+      }).map((f) => `${chain.name}: ${f}`),
     );
-    check(
-      addr(org.SessionRegistry, "humanRoot()(address)") === d,
-      "SessionRegistry.humanRoot is the human root",
-    );
-    for (const n of [
-      "OrgRegistry",
-      "SessionRegistry",
-      "Treasury",
-      "EscalationRouter",
-      "EpochStreamer",
-      "WhitelistPolicy",
-      "SpendCapPolicy",
-    ]) {
-      check(addr(org[n], "governor()(address)") === gov, `${n}.governor is the GovernanceModule`);
-    }
-    check(
-      addr(proto.MarketplacePayments, "governor()(address)") === lc(governor.address),
-      "MarketplacePayments.governor is the explicit governor",
-    );
-    check(
-      addr(proto.MarketplacePayments, "feeRecipient()(address)") === lc(feeRecipient.address),
-      "MarketplacePayments.feeRecipient is the explicit recipient",
-    );
-
-    // No leftover bootstrap admin.
-    check(addr(org.WhitelistPolicy, "admin()(address)") === ZERO, "WhitelistPolicy.admin is zero");
-    check(addr(org.SpendCapPolicy, "admin()(address)") === ZERO, "SpendCapPolicy.admin is zero");
-    check(
-      cast(["call", org.RateLimitPolicy, "recorderLocked()(bool)", "--rpc-url", rpc]) === "true",
-      "RateLimitPolicy recorder is locked",
-    );
-
-    // Wiring.
-    check(
-      addr(org.Treasury, "spender()(address)") === lc(org.EscalationRouter),
-      "Treasury.spender is the EscalationRouter",
-    );
-    check(
-      addr(org.Treasury, "streamer()(address)") === lc(org.EpochStreamer),
-      "Treasury.streamer is the EpochStreamer",
-    );
-    check(
-      addr(org.Treasury, "token()(address)") === lc(org.MockUSDC),
-      "Treasury.token is the asset",
-    );
-    check(
-      addr(org.EscalationRouter, "treasury()(address)") === lc(org.Treasury),
-      "EscalationRouter.treasury is the Treasury",
-    );
-    check(
-      addr(org.EscalationRouter, "rateRecorder()(address)") === lc(org.RateLimitPolicy),
-      "EscalationRouter.rateRecorder is the RateLimitPolicy",
-    );
-    check(
-      addr(org.EscalationRouter, "sessionRegistry()(address)") === lc(org.SessionRegistry),
-      "EscalationRouter.sessionRegistry is the SessionRegistry",
-    );
-    check(
-      addr(org.RateLimitPolicy, "recorder()(address)") === lc(org.EscalationRouter),
-      "RateLimitPolicy.recorder is the EscalationRouter",
-    );
-    check(
-      addr(org.SessionRegistry, "escalationRouter()(address)") === lc(org.EscalationRouter),
-      "SessionRegistry.escalationRouter is the EscalationRouter",
-    );
-    check(
-      addr(proto.MarketplacePayments, "token()(address)") === lc(proto.MockUSDC),
-      "MarketplacePayments.token is the asset",
-    );
-
-    // The deployer must be refused by every bootstrap setter. `cast call --from`
-    // simulates the call, so a revert means the authority is gone.
-    const other = feeRecipient.address;
-    const bootstrap = [
-      [org.OrgRegistry, "setGovernor(address)", other],
-      [org.OrgRegistry, "setPendingGovernor(address)", other],
-      [org.SessionRegistry, "setGovernor(address)", other],
-      [org.SessionRegistry, "setPendingGovernor(address)", other],
-      [org.Treasury, "setGovernor(address)", other],
-      [org.Treasury, "setPendingGovernor(address)", other],
-      [org.Treasury, "setStreamer(address)", other],
-      [org.EscalationRouter, "setGovernor(address)", other],
-      [org.EscalationRouter, "setPendingGovernor(address)", other],
-      [org.WhitelistPolicy, "setPendingGovernor(address)", other],
-      [org.SpendCapPolicy, "setPendingGovernor(address)", other],
-      [org.EscalationRouter, "setTreasury(address)", other],
-      [org.WhitelistPolicy, "setAllowed(address,bool)", other, "true"],
-      [org.SpendCapPolicy, "setAgentCap(address,uint256)", other, "1"],
-      [org.RateLimitPolicy, "setRecorder(address)", other],
-    ];
-    for (const [target, sig, ...args] of bootstrap) {
-      const r = sh("cast", [
-        "call",
-        target,
-        sig,
-        ...args,
-        "--rpc-url",
-        rpc,
-        "--from",
-        deployer.address,
-      ]);
-      check(
-        r.status !== 0,
-        `deployer is refused by ${sig} on ${[...Object.entries({ ...org, ...proto })].find(([, a]) => a === target)[0]}`,
-      );
-    }
-    const fromOther = sh("cast", [
-      "call",
-      proto.MarketplacePayments,
-      "setPendingGovernor(address)",
-      other,
-      "--rpc-url",
-      rpc,
-      "--from",
-      deployer.address,
-    ]);
-    check(
-      fromOther.status !== 0,
-      "deployer is refused by setPendingGovernor(address) on MarketplacePayments",
-    );
-    // Nobody but a named pending governor may accept; with none named, everyone is refused.
-    const acceptNone = sh("cast", [
-      "call",
-      proto.MarketplacePayments,
-      "acceptGovernor()",
-      "--rpc-url",
-      rpc,
-      "--from",
-      deployer.address,
-    ]);
-    check(acceptNone.status !== 0, "acceptGovernor() on MarketplacePayments refuses a stranger");
   } finally {
     anvil.kill();
   }

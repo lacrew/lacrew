@@ -2,7 +2,8 @@ name: Deploy contracts
 
 # Release procedure of docs/deployment-plan.md §5, run from the Actions tab for a
 # public testnet: build, dry run, broadcast with --verify, check the sources on the
-# explorer, write contracts/deployments/<chainId>.json, open a PR with it.
+# explorer, write contracts/deployments/<chainId>.json, check it against the chain,
+# open a PR with it.
 # Click-path setup and checking: docs/deploy-runbook.md.
 #
 # Secrets (Settings → Secrets and variables → Actions), never printed by this file:
@@ -236,6 +237,26 @@ jobs:
         run: |
           node scripts/write-deployment-record.mjs "${{ steps.net.outputs.chain_id }}" \
             --build-record "$RUNNER_TEMP/build-record.json"
+
+      # Kept even when the check below fails and no PR is opened.
+      - name: Keep the addresses file
+        uses: actions/upload-artifact@v4
+        with:
+          name: addresses-${{ inputs.network }}-${{ github.run_id }}
+          path: contracts/deployments/${{ steps.net.outputs.chain_id }}.json
+
+      # Plan §5 step 5: read-only, no key. A failure stops the addresses being published.
+      - name: Check the deployment
+        env:
+          SEPOLIA_RPC_URL: ${{ secrets.SEPOLIA_RPC_URL }}
+          BASE_SEPOLIA_RPC_URL: ${{ secrets.BASE_SEPOLIA_RPC_URL }}
+          NETWORK: ${{ inputs.network }}
+          CHAIN_ID: ${{ steps.net.outputs.chain_id }}
+          MARKETPLACE_GOVERNOR: ${{ steps.who.outputs.governor }}
+          PLATFORM_FEE_RECIPIENT: ${{ steps.who.outputs.fee_recipient }}
+        run: |
+          rpc="$SEPOLIA_RPC_URL"; [ "$NETWORK" = base-sepolia ] && rpc="$BASE_SEPOLIA_RPC_URL"
+          RPC_URL="$rpc" node scripts/check-deployment.mjs "$CHAIN_ID"
 
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7

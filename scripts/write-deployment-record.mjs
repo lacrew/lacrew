@@ -3,7 +3,7 @@
  * Publish step of docs/deployment-plan.md §5: turn the forge broadcast receipts of
  * DeployOrg and DeployProtocol into contracts/deployments/<chainId>.json.
  *
- *   node scripts/write-deployment-record.mjs <chainId> [--build-record <file>]
+ *   node scripts/write-deployment-record.mjs <chainId> [--build-record <file>] [--out <file>]
  *
  * Reads contracts/broadcast/{DeployOrg,DeployProtocol}.s.sol/<chainId>/run-latest.json.
  * The file holds public data only: addresses, tx hashes, block numbers, the git commit
@@ -20,7 +20,9 @@ const contracts = join(dirname(fileURLToPath(import.meta.url)), "..", "contracts
 const [chainArg, ...rest] = process.argv.slice(2);
 const chainId = Number(chainArg);
 if (!Number.isInteger(chainId) || chainId <= 0) {
-  console.error("usage: write-deployment-record.mjs <chainId> [--build-record <file>]");
+  console.error(
+    "usage: write-deployment-record.mjs <chainId> [--build-record <file>] [--out <file>]",
+  );
   process.exit(2);
 }
 const recordFlag = rest.indexOf("--build-record");
@@ -86,8 +88,8 @@ const record = {
 if (!record.mockUSDC) delete record.mockUSDC;
 if (!record.humanRoot) delete record.humanRoot;
 
-const dir = join(contracts, "deployments");
-mkdirSync(dir, { recursive: true });
-const out = join(dir, `${chainId}.json`);
+const outFlag = rest.indexOf("--out");
+const out = outFlag >= 0 ? rest[outFlag + 1] : join(contracts, "deployments", `${chainId}.json`);
+mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, `${JSON.stringify(record, null, 2)}\n`);
 console.log(`wrote ${out}`);

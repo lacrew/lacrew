@@ -139,6 +139,10 @@ Rules:
    - the deployer appears in no role
    - on-chain runtime bytecode equals the tagged build's artifacts (`cast code` vs `out/`,
      ignoring immutables and the metadata hash)
+
+   **The independent check:** `scripts/check-deployment.mjs <chainId>` (`pnpm check:deployment`),
+   run by the deploy workflow and the fork rehearsal ([runbook](./deploy-runbook.md) §3).
+
 6. **Publish.** Commit `deployments/<chainId>.json` with the commit hash, tag, block number and
    tx hashes. Run `sync-abis` so `@lacrew/core` resolves the real addresses instead of the
    placeholders in `11155111.json` / `84532.json`. Update `lacrew.xyz/protocol` (F2.14) with the
@@ -163,9 +167,8 @@ loop, but runs the same script with the same assertions.
 - **Exit:** every §5 assertion passes. The migration moves 100% of a funded treasury.
 - **Automated today:** `pnpm rehearse:fork` (`scripts/fork-rehearsal.mjs`) forks Ethereum Sepolia
   and Base Sepolia into local Anvils, runs `DeployOrg` and `DeployProtocol` with `--broadcast`
-  from a freshly generated, fork-funded key, then re-reads the chain with `cast`: roots and
-  governor on every contract, the Treasury / EscalationRouter / SessionRegistry / RateLimitPolicy
-  wiring, zero policy `admin`, and that the deployer is refused by every bootstrap setter. The
+  from a freshly generated, fork-funded key, then runs the §5 step 5 check
+  (`scripts/check-deployment.mjs`) on each fork. The
   `Fork rehearsal` workflow runs it on changes to `contracts/src`, `contracts/script` and
   `contracts/foundry.toml`. Still manual: the Base mainnet fork with real USDC, the incident
   playbook and the v1→v1.1 migration.
