@@ -28,7 +28,10 @@ The hosted cloud ([lacrew.xyz](https://lacrew.xyz)) is a separate private repo. 
 
 ## Status
 
-Phase 0 — scaffolding and spec. Contracts and packages contain mock / stub implementations marked clearly. Do not use with real funds.
+- **Works today on a local Anvil chain:** the policy stack, escalation to a human, and onchain spend caps. [QUICKSTART.md](./QUICKSTART.md) runs one capped spend and one escalation in about ten minutes.
+- **Internal audit, November 2026:** 22 findings from our own review: 21 fixed, 1 withdrawn, none open. The report notes that the epoch budget and session value cap of LC-14 were still in review when it was written. Details and fix PRs are in [docs/security/audit-2026-11.md](./docs/security/audit-2026-11.md). It is not a third-party audit.
+- **Not there yet:** no external audit, no public testnet deployment, no mainnet deployment. Session keys are EOAs, not ERC-4337 accounts. Known gaps are listed in [apps/docs/content/protocol/security.md](./apps/docs/content/protocol/security.md).
+- **Do not use with real funds.** Run it on Anvil or throwaway test keys only.
 
 ## Quickstart
 

@@ -4,7 +4,7 @@ About ten minutes, on a local Anvil chain, with no accounts and no funds. You fi
 
 Every step shows the command, what the output should look like, and what to do when it does not. Output is real: it was captured from a fresh clone and a fresh Anvil (see [How this was verified](#how-this-was-verified)). Long fields are cut with `…`; transaction hashes, ports and process ids will differ on your machine, the addresses below will not (Anvil is deterministic).
 
-> **Do not use funds.** The keys in `.env` are Anvil's public test keys. Never use them on a funded network. Contracts here are Phase 0.
+> **Do not use funds.** The keys in `.env` are Anvil's public test keys. Never use them on a funded network. The contracts have had an internal audit, not an external one, and are not deployed to a public network. See [docs/security/audit-2026-11.md](./docs/security/audit-2026-11.md).
 
 Not on a local chain? The Sepolia path is [coming soon](#sepolia-coming-soon).
 

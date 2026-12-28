@@ -16,7 +16,7 @@ Do **not** open a public issue for active fund-risk bugs.
 
 ## Out of scope (for now)
 
-- Mocked / Phase 0 scaffolding clearly marked `Mocked` or `TODO`
+- Stubs clearly marked `Mocked` or `TODO`
 - Third-party wallet providers behind adapters
 - Social engineering of root key holders
 
