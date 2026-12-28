@@ -7,8 +7,8 @@
  *
  * Every command run here must appear in QUICKSTART.md, so the page and this
  * check cannot drift apart unnoticed. It deploys to a fresh Anvil, so :8545
- * and :8788 must be free. Anvil and the orchestrator are stopped on the way
- * out, however the run ends.
+ * and :8788 must be free. The Anvil and the orchestrator this run started are
+ * stopped on the way out, however the run ends.
  *
  * Zero dependencies: on a fresh checkout it runs before `pnpm install` has.
  */
@@ -32,12 +32,17 @@ const TICK = `curl -X POST -H 'content-type: application/json' -d '{}' ${ORCH}/t
 const APPROVE = `${CLI} approve 1 --rpc http://127.0.0.1:8545`;
 const BALANCE = `cast call ${USDC} "balanceOf(address)(uint256)" ${TARGET} --rpc-url http://127.0.0.1:8545`;
 
+const PID_FILE = join(root, ".local", "anvil.pid");
+const anvilPid = () => (existsSync(PID_FILE) ? readFileSync(PID_FILE, "utf8") : null);
+
 const squash = (text) => text.replace(/\\\n/g, " ").replace(/\s+/g, " ");
 const doc = squash(readFileSync(join(root, "QUICKSTART.md"), "utf8"));
 
 let step = "preflight";
 let orchestrator = null;
 let orchestratorLog = "";
+// What .local/anvil.pid held before step 2; undefined until this run gets there.
+let pidBefore;
 const running = new Set();
 
 function begin(name) {
@@ -184,6 +189,7 @@ async function walk() {
   }
 
   begin("step 2 (pnpm local)");
+  pidBefore = anvilPid();
   const setup = await run("pnpm local", { timeoutMs: 900_000 });
   for (const line of [
     "LaCrew is set up locally: Anvil on http://127.0.0.1:8545, a mock org deployed.",
@@ -235,12 +241,18 @@ async function walk() {
   equal(balance.trim().split(" ")[0], "105000000", "target balance");
 }
 
-let stopped = false;
+let stopping = null;
 
-/** Stop everything this run started. Returns a message when something survives. */
-async function teardown() {
-  if (stopped) return null;
-  stopped = true;
+/**
+ * Stop everything this run started. Resolves to a message when something
+ * survives. Every caller gets the same promise, so none exits before it is done.
+ */
+function teardown() {
+  stopping ??= stopAll();
+  return stopping;
+}
+
+async function stopAll() {
   for (const child of running) signalGroup(child, "SIGKILL");
   const problems = [];
   if (orchestrator) {
@@ -252,9 +264,9 @@ async function teardown() {
       }
     }
   }
-  // Only the Anvil `pnpm local` started: it records the pid, and the port was
-  // free when this run began.
-  if (existsSync(join(root, ".local", "anvil.pid"))) {
+  // `pnpm local` records the pid of the Anvil it starts. An unchanged file is a
+  // leftover, naming a process this run does not own.
+  if (pidBefore !== undefined && anvilPid() !== null && anvilPid() !== pidBefore) {
     documented("pnpm local:stop");
     const stop = spawnSync("pnpm", ["local:stop"], { cwd: root, encoding: "utf8" });
     process.stdout.write(`${stop.stdout ?? ""}${stop.stderr ?? ""}`);
