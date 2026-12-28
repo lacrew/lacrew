@@ -11,6 +11,7 @@
   "scripts": {
     "local": "node scripts/local-setup.mjs",
     "local:stop": "node scripts/local-setup.mjs --stop",
+    "quickstart:check": "node scripts/quickstart-check.mjs",
     "rehearse:fork": "node scripts/fork-rehearsal.mjs",
     "check:deployment": "node scripts/check-deployment.mjs",
     "rehearse:migration": "node scripts/rehearse-migration.mjs",
