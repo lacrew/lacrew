@@ -4,7 +4,7 @@ LaCrew's product promise is bounded autonomy: a compromised agent or orchestrato
 
 ## Reporting
 
-Please report vulnerabilities privately. Prefer GitHub Security Advisories on this repository once enabled.
+Please report vulnerabilities privately, by email to **security@lacrew.xyz**. GitHub private vulnerability reporting is not enabled on this repository.
 
 Do **not** open a public issue for active fund-risk bugs.
 
