@@ -122,12 +122,12 @@ function preflight() {
   if (pnpm.status !== 0) {
     problems.push(
       "pnpm is not installed.",
-      "  Install it:  corepack enable   (ships with Node)   or   npm i -g pnpm",
+      "  Install it:  npm install -g pnpm@12.23.0",
     );
   } else if (Number(pnpm.stdout.trim().split(".")[0]) < MIN_PNPM_MAJOR) {
     problems.push(
       `pnpm ${pnpm.stdout.trim()} is too old — need pnpm >= ${MIN_PNPM_MAJOR}.`,
-      "  Update it:  corepack enable   (this repo pins its pnpm in package.json)   or   npm i -g pnpm",
+      "  Update it:  npm install -g pnpm@12.23.0   (the version pinned in package.json)",
     );
   }
 
