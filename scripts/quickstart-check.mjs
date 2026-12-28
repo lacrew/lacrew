@@ -156,6 +156,9 @@ async function startOrchestrator() {
     cwd: root,
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
+    // As in a terminal: on GitHub Actions turbo otherwise holds a task's output
+    // until it exits, and this one never does.
+    env: { ...process.env, TURBO_LOG_ORDER: "stream" },
   });
   for (const stream of [orchestrator.stdout, orchestrator.stderr]) {
     stream.on("data", (chunk) => {
