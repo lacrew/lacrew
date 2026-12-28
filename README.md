@@ -6,7 +6,7 @@
 
 > Your agents. Their budgets. Your keys.
 
-LaCrew is an open source protocol and platform for organizing AI agents the way you organize a company. Every agent is a node in an onchain org chart with its own smart account, a streaming allowance, and a policy that defines what it can do on its own.
+LaCrew is an open source protocol and platform for organizing AI agents the way you organize a company. Every agent is a node in an onchain org chart with its own account, a streaming allowance, and a policy that defines what it can do on its own.
 
 [Website](https://lacrew.xyz) · [Documentation](https://lacrew.github.io/lacrew/) · [Quickstart](https://lacrew.github.io/lacrew/quickstart/) · [Crew templates](https://lacrew.xyz/templates)
 
@@ -29,13 +29,13 @@ The hosted cloud ([lacrew.xyz](https://lacrew.xyz)) is a separate private repo. 
 ## Status
 
 - **Works today on a local Anvil chain:** the policy stack, escalation to a human, and onchain spend caps. [QUICKSTART.md](./QUICKSTART.md) runs one capped spend and one escalation in about ten minutes.
-- **Internal audit, November 2026:** 22 findings from our own review: 21 fixed, 1 withdrawn. Later rehearsals found further root-rotation limits, with fixes planned before any mainnet deployment. The report notes that the epoch budget and session value cap of LC-14 were still in review when it was written. Details and fix PRs are in [docs/security/audit-2026-11.md](./docs/security/audit-2026-11.md). It is not a third-party audit.
+- **Internal audit, November 2026:** 22 findings from our own review: 21 fixed, 1 withdrawn. Later rehearsals found further root-rotation limits, with fixes planned before any mainnet deployment. Details and fix PRs are in [docs/security/audit-2026-11.md](./docs/security/audit-2026-11.md). It is not a third-party audit.
 - **Not there yet:** no external audit, no public testnet deployment, no mainnet deployment. Session keys are EOAs, not ERC-4337 accounts. Known gaps are listed in [apps/docs/content/protocol/security.md](./apps/docs/content/protocol/security.md).
 - **Do not use with real funds.** Run it on Anvil or throwaway test keys only.
 
 ## Quickstart
 
-**[QUICKSTART.md](./QUICKSTART.md)** walks the local Anvil path in about ten minutes, with the expected output after every command: one spend under an agent's cap that passes alone, and one above it that escalates to a human. It is also published on the docs site as [Quickstart](https://lacrew.github.io/lacrew/quickstart).
+**[QUICKSTART.md](./QUICKSTART.md)** walks the local Anvil path in about ten minutes, with the expected output after every command: one spend under an agent's cap that passes alone, and one above it that escalates to the agent's manager. It is also published on the docs site as [Quickstart](https://lacrew.github.io/lacrew/quickstart).
 
 ```bash
 git clone https://github.com/lacrew/lacrew.git && cd lacrew
