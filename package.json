@@ -16,6 +16,7 @@
     "check:deployment": "node scripts/check-deployment.mjs",
     "rehearse:migration": "node scripts/rehearse-migration.mjs",
     "smoke": "node scripts/smoke-test.mjs",
+    "rehearse:incident": "node scripts/rehearse-incident.mjs",
     "build": "turbo run build",
     "dev": "turbo run dev --filter=@lacrew/orchestrator",
     "dev:sandbox": "pnpm --filter @lacrew/orchestrator dev:sandbox",

@@ -207,6 +207,30 @@ export const rootRotationScenarios: Scenario[] = [
     },
   ),
 
+  governed("a raised human quorum cannot keep the outgoing root in place", (b) => {
+    b.pass({ to: "@registry", fn: "addNode", args: ["human2", KIND.human, "root"] }, HIGH);
+    b.pass({ to: "@gov", fn: "admitHuman", args: ["human2", 2n] }, HIGH);
+    b.call("root", "@gov", "setQuorumHumanYes", [100n]);
+
+    // Any other High-tier proposal asks for every human; the rotation only for the others.
+    const other = b.propose("human2", HIGH, { to: "@gov", fn: "setQuorumHumanYes", args: [1n] });
+    const rotation = b.propose("human2", HIGH, ROTATION);
+    // One contract's `rotateRoot` leaves the root's seat in place: no cap.
+    const partial = b.propose("human2", HIGH, {
+      to: "@registry",
+      fn: "rotateRoot",
+      args: ["stranger"],
+    });
+    b.vote("human2", other);
+    b.vote("human2", rotation);
+    b.vote("human2", partial);
+    b.warp(5 * 86_400);
+    b.reverts("QuorumNotMet", "human2", "@gov", "execute", [BigInt(other)]);
+    b.reverts("QuorumNotMet", "human2", "@gov", "execute", [BigInt(partial)]);
+    b.execute("human2", rotation);
+    b.expect({ seats: { stranger: { power: 2n, role: "human" } } });
+  }),
+
   governed("a sole human root keeps its veto on its own rotation", (b) => {
     const id = b.propose("root", HIGH, ROTATION);
     b.vote("root", id);
