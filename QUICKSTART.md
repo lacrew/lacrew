@@ -1,10 +1,10 @@
 # Quickstart: a capped spend and an escalation, on your machine
 
-About ten minutes, on a local Anvil chain, with no accounts and no funds. You finish with two spends by one agent: one **under** its cap that goes through alone, and one **above** its cap that stops and waits for a human.
+About ten minutes, on a local Anvil chain, with no accounts and no funds. You finish with two spends by one agent: one **under** its cap that goes through alone, and one **above** its cap that stops and waits for its manager. In this local demo you approve it yourself, with the manager's key.
 
 Every step shows the command, what the output should look like, and what to do when it does not. Output is real: it was captured from a fresh clone and a fresh Anvil (see [How this was verified](#how-this-was-verified)). Long fields are cut with `…`; transaction hashes, session key addresses, ports and process ids will differ on your machine, the addresses below will not (Anvil is deterministic).
 
-> **Do not use funds.** The keys in `.env` are Anvil's public test keys. Never use them on a funded network. Contracts here are Phase 0.
+> **Do not use funds.** The keys in `.env` are Anvil's public test keys. Never use them on a funded network. The contracts have had an internal audit, not an external one, and are not deployed to a public network. See [docs/security/audit-2026-11.md](https://github.com/lacrew/lacrew/blob/main/docs/security/audit-2026-11.md).
 
 Not on a local chain? The Sepolia path is [coming soon](#sepolia-coming-soon).
 
@@ -204,7 +204,7 @@ Expected (cut): one intent, still unresolved, waiting on the manager:
 - **`503` or `"error":"chain_unavailable"`:** the orchestrator is not in onchain mode; see step 3.
 - **`{"intents":[]}` straight after a tick:** you are talking to a different orchestrator than the one that ticked, or the intent was already approved. Settled intents are not listed.
 
-## 7. A human approves it
+## 7. Approve it as the manager
 
 `awaitingApprover` is the manager, so the manager's key signs the approval. The CLI reads that key from `.env`:
 
@@ -255,7 +255,7 @@ cast call 0x5FbDB2315678afecb367f032d93F642f64180aa3 "balanceOf(address)(uint256
 105000000 [1.05e8]
 ```
 
-That is the whole loop: **30 USDC under the cap passed alone; 75 USDC over it waited for a human, then passed.**
+That is the whole loop: **30 USDC under the cap passed alone; 75 USDC over it waited for the manager's approval, then passed.**
 
 Stop the orchestrator with Ctrl-C in its terminal, and the chain with:
 
