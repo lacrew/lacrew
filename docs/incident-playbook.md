@@ -76,9 +76,9 @@ This needs a second human who is seated **before** the incident. With the root a
 human, whoever holds its key is the whole electorate and nothing onchain recovers the org. Make
 the root a multisig (Safe) so that one leaked key is not enough.
 
-The root cannot hold its seat by raising `quorumHumanYes`: a rotation proposal never asks for
-more yes weight than the humans other than the root hold. With several of them, a raised quorum
-can require all of them.
+The root cannot hold its seat by raising `quorumHumanYes`: a `GovernanceModule.rotateRoot`
+proposal never asks for more yes weight than the humans other than the root hold. With several of
+them, a raised quorum can require all of them.
 
 The other humans' combined yes weight must also **exceed** the root's weight. The outgoing root
 can still vote no on its own rotation, and a High-tier proposal passes only with more human yes
@@ -113,8 +113,8 @@ created with.
      `setNodePolicy(oldRoot, address(0))`.
    - **Anything the old key changed while it could:** agent voting seats, governance quorums
      (a raised `quorumHumanYes` still applies to every other proposal, so the new root resets it
-     with `setQuorumHumanYes` before step 4), timing and low-tier selectors, `SessionRegistry.maxIssuerTtl` and
-     `SessionRegistry.escalationRouter`.
+     with `setQuorumHumanYes` before step 4), timing and low-tier selectors,
+     `SessionRegistry.maxIssuerTtl` and `SessionRegistry.escalationRouter`.
 4. Recover the funds with steps 2 to 5 above.
 
 **Known limits:** until it loses its seat, the root keeps its direct admin over governance

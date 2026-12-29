@@ -15,7 +15,7 @@ LaCrew splits decisions into two regimes and refuses to confuse them.
 ## Risk tiers
 
 - **Low tier** — only actions on the curated `lowTierSelector` allow-list (seeded with an agent hire: `OrgRegistry.addNode` with a non-`HumanRoot` kind). Executes once all-seat yes-weight meets the effective quorum **and** `lowTierDelay` (default 1 day) has passed since it was proposed, so every human seat has a window to vote it down or veto it. Unanimous human yes skips the delay. Every other action (firing, suspending, reparenting, treasury spenders and streams, router wiring and policies, grants, governor transfers, this module) is High tier.
-- **High tier** — treasury-touching or policy-touching. Voting deadline + timelock (`eta`, default 1 day); any funded human seat may **`veto`** before execute. When **all** human voting weight has voted yes, execution skips the timelock (`unanimityFastPath`, default on) — the delay protects humans who have not weighed in, and unanimity means there are none left.
+- **High tier** — treasury-touching or policy-touching. Voting deadline + timelock (`eta`, default 1 day); any funded human seat may **`veto`** before execute. The human quorum is lower for a proposal [replacing the root](#replacing-the-root). When **all** human voting weight has voted yes, execution skips the timelock (`unanimityFastPath`, default on) — the delay protects humans who have not weighed in, and unanimity means there are none left.
 
 ## Defeat
 
@@ -32,13 +32,19 @@ Agent seats may vote on a high-tier proposal, and their weight shows in `yesVote
 
 The outgoing root cannot veto its own replacement. On a `rotateRoot` proposal naming a different root, once another seated Human has voted yes, the root's `veto` reverts `OutgoingRootVetoIgnored`. That Human's seat and power are read at veto time, so a yes from someone unseated since no longer counts, and the root's own yes never does. The root's veto stands before that yes vote and on every other proposal, an org whose only Human is the root keeps it, and any other Human's veto still works.
 
+## Replacing the root
+
+The outgoing root cannot keep its seat by raising `quorumHumanYes`. A High-tier proposal calling `GovernanceModule.rotateRoot` to name a different root records a human quorum of at most the weight of the Human seats **other than the root**. An org whose only Human is the root keeps the full quorum. A proposal calling `rotateRoot` on a single governed contract leaves the root's governance seat in place and keeps the configured quorum.
+
+This has a cost. In a two-human org whose quorum needs both, the other human can replace the root alone: once they vote yes the root's `veto` is ignored, so the rotation passes unless the root votes **no** with at least equal weight before the voting period ends. The lower quorum applies whoever votes, so the root can also move itself to another address alone, unless the other human vetoes.
+
 ## Execution
 
 Only a seated voter (`votingPower > 0`), or the root while it may act, can `propose`. Proposals bind `target` + `calldata`. On `execute`, the module calls `target.call(data)` after quorum and the tier's `eta` (high-tier timelock or low-tier delay) or human unanimity. OrgRegistry / Treasury accept mutations from the governor address after the one-time bootstrap `setGovernor`. Handing governance to a new address (or a new module) is two steps: the current governor calls `setPendingGovernor(next)`, then `next` calls `acceptGovernor()`; until it does, the old governor keeps every power and the pending address has none. Naming another pending address replaces the first, and the zero address cancels. A module moves governance by proposal: `setPendingGovernor` and `acceptGovernor` are both High tier, never Low. Proposals may target the GovernanceModule itself to retune quorums, weights, or timing — but only at High tier, so agent seats can never re-weight the electorate through a low-tier vote.
 
 ## Voting power
 
-A proposal is decided on the seats that existed when it was created. `propose` records the seat epoch, the tier's effective quorum, the total and human seat weight, and the `unanimityFastPath` switch in `proposalSnapshots(id)`. `vote` weighs each ballot by the voter's seat at that epoch (`seatAt(voter, epoch)`), and `execute` gates on the recorded quorum and unanimity bar, never on the live ones. So:
+A proposal is decided on the seats that existed when it was created. `propose` records the seat epoch, the tier's effective quorum (lower for a [root replacement](#replacing-the-root)), the total and human seat weight, and the `unanimityFastPath` switch in `proposalSnapshots(id)`. `vote` weighs each ballot by the voter's seat at that epoch (`seatAt(voter, epoch)`), and `execute` gates on the recorded quorum and unanimity bar, never on the live ones. So:
 
 - A seat granted after the proposal was created cannot vote on it: `vote` reverts `NotSeatedAtProposal`.
 - A seat re-weighted while the vote runs votes with its snapshot weight, and no change to seats, quorums or the fast-path switch moves the proposal's bars.
@@ -47,7 +53,7 @@ A proposal is decided on the seats that existed when it was created. `propose` r
 
 Seats are role-weighted (`votingPower` + `seatRole`): humans decide high-tier final say; agent yes-weight counts for low tier only. The root is seeded as a human seat at deploy (default weight 2 vs agent weight 1), so a founder outweighs any single agent seat from block one.
 
-**Bootstrap safety:** the quorum a proposal records at creation is the configured value clamped to the seated weight (`effectiveQuorumYes` / `effectiveQuorumHumanYes`). A solo founder is never deadlocked behind a quorum sized for seats that do not exist yet; seating more weight restores the configured bar automatically.
+**Bootstrap safety:** the quorum a proposal records at creation is the configured value clamped to the seated weight (`effectiveQuorumYes` / `effectiveQuorumHumanYes`). A solo founder is never deadlocked behind a quorum sized for seats that do not exist yet; seating more weight restores the configured bar automatically. A [root replacement](#replacing-the-root) is clamped further, to the human weight other than the root's.
 
 ## More than one human
 
@@ -76,7 +82,7 @@ All parameters are onchain. Everything above the seat rows is adjustable by the 
 | Parameter                                 | Default                                                                   | Setter                                         |
 | ----------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------- |
 | `quorumYes` (low tier, all seats)         | 2                                                                         | `setQuorumYes`                                 |
-| `quorumHumanYes` (high tier, human seats) | 1                                                                         | `setQuorumHumanYes`                            |
+| `quorumHumanYes` (high tier, human seats) | 1 (lower for a [root replacement](#replacing-the-root))                   | `setQuorumHumanYes`                            |
 | `votingPeriod`                            | 3 days (bounds 1h–30d)                                                    | `setTiming`                                    |
 | `highTierTimelock`                        | 1 day (bounds 0–30d)                                                      | `setTiming`                                    |
 | `unanimityFastPath`                       | on                                                                        | `setUnanimityFastPath`                         |
