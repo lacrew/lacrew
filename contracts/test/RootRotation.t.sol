@@ -378,6 +378,99 @@ contract RootRotationTest is SessionWiring {
         assertEq(gov.humanRoot(), fresh);
     }
 
+    // ——— what the capped quorum costs: two humans, a quorum meant to need both ———
+
+    function _raisedQuorumRotation(uint256 partnerWeight) internal returns (uint256 id) {
+        _pass(address(gov), abi.encodeCall(GovernanceModule.admitHuman, (partner, partnerWeight)), _voters(root));
+        vm.prank(root);
+        gov.setQuorumHumanYes(type(uint256).max);
+        id = _proposeRotation(partner);
+        assertEq(_quorumOf(id), partnerWeight);
+        vm.prank(partner);
+        gov.vote(id, true);
+    }
+
+    function _assertRotationDefeated(uint256 id) internal {
+        vm.warp(block.timestamp + gov.votingPeriod() + gov.highTierTimelock() + 1);
+        gov.execute(id);
+        (,,,,,,,,,, GovernanceModule.ProposalState state) = gov.proposals(id);
+        assertEq(uint8(state), uint8(GovernanceModule.ProposalState.Defeated));
+        assertEq(gov.humanRoot(), root);
+        assertEq(registry.root(), root);
+    }
+
+    function test_rootNoAtEqualWeightStopsTheRotation() public {
+        uint256 id = _raisedQuorumRotation(2);
+        vm.prank(root);
+        gov.vote(id, false);
+        _assertRotationDefeated(id);
+    }
+
+    function test_lighterPartnerCannotCarryARotationAgainstTheRootsNo() public {
+        uint256 id = _raisedQuorumRotation(1);
+        vm.prank(root);
+        gov.vote(id, false);
+        _assertRotationDefeated(id);
+    }
+
+    function test_partnerAloneRotatesOnlyAfterTheWindowAndTimelock() public {
+        uint256 id = _raisedQuorumRotation(2);
+        (,,,,,,,, uint256 deadline, uint256 eta,) = gov.proposals(id);
+        assertEq(eta, deadline + gov.highTierTimelock());
+
+        vm.warp(eta - 1);
+        vm.expectRevert(abi.encodeWithSelector(GovernanceModule.TimelockNotElapsed.selector, id, eta));
+        gov.execute(id);
+        vm.warp(eta);
+        gov.execute(id);
+        assertEq(gov.humanRoot(), fresh);
+        assertEq(registry.root(), fresh);
+    }
+
+    /// The cap does not ask who votes: the root's own weight meets it too, and the
+    /// other human's defence is the veto.
+    function test_rootAloneMeetsTheCappedQuorumUnlessVetoed() public {
+        _seatPartner();
+        vm.prank(root);
+        gov.setQuorumHumanYes(type(uint256).max);
+        uint256 id = _proposeRotation(root);
+        vm.prank(root);
+        gov.vote(id, true);
+        uint256 beforeVeto = vm.snapshotState();
+
+        vm.prank(partner);
+        gov.veto(id);
+        vm.expectRevert(abi.encodeWithSelector(GovernanceModule.ProposalNotActive.selector, id));
+        gov.execute(id);
+
+        vm.revertToState(beforeVeto);
+        vm.warp(block.timestamp + gov.votingPeriod() + gov.highTierTimelock() + 1);
+        gov.execute(id);
+        assertEq(gov.humanRoot(), fresh);
+    }
+
+    /// One contract's `rotateRoot` leaves the root's seat in place, so it is held to
+    /// the configured quorum.
+    function test_singleContractRotationKeepsTheRaisedQuorum() public {
+        _seatPartner();
+        vm.prank(root);
+        gov.setQuorumHumanYes(type(uint256).max);
+
+        address[2] memory targets = [address(registry), address(sessions)];
+        for (uint256 i = 0; i < targets.length; i++) {
+            vm.prank(partner);
+            uint256 id = gov.propose(
+                GovernanceModule.Tier.High, targets[i], abi.encodeCall(OrgRegistry.rotateRoot, (fresh))
+            );
+            assertEq(_quorumOf(id), 4);
+            _voteAndWait(id, partner);
+            vm.expectRevert(abi.encodeWithSelector(GovernanceModule.QuorumNotMet.selector, id));
+            gov.execute(id);
+        }
+        assertEq(registry.root(), root);
+        assertEq(sessions.humanRoot(), root);
+    }
+
     // ——— what a rotation refuses ———
 
     function test_rootAuthorityCannotRideTheLowTier() public {
