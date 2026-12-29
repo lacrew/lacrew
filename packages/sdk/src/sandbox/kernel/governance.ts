@@ -580,15 +580,19 @@ export function propose(ctx: Ctx, tier: number, target_: Address, data: Hex): bi
 }
 
 /**
- * The quorum snapshotted for a new proposal. A root rotation never asks for more
- * than the Human seats other than the root hold, so the root cannot refuse its
- * replacement by raising the quorum. A sole-human root keeps the full quorum.
+ * The quorum snapshotted for a new proposal. A proposal replacing the root through
+ * the module's own `rotateRoot` never asks for more than the Human seats other
+ * than the root hold, so the root cannot refuse its replacement by raising the
+ * quorum. A call to one contract's `rotateRoot` keeps the configured quorum, as
+ * does every proposal of a sole-human org.
  */
 function quorumFor(ctx: Ctx, p: ProposalRecord): bigint {
   const state = ctx.world.governance;
   if (p.tier !== Tier.High) return effectiveQuorumYes(ctx);
   const quorum = effectiveQuorumHumanYes(ctx);
-  if (!rotatesRootAway(state, p)) return quorum;
+  if (p.target !== ctx.world.addresses.governanceModule || !rotatesRootAway(state, p)) {
+    return quorum;
+  }
   const rootWeight =
     roleOf(state, state.humanRoot) === SeatRole.Human ? powerOf(state, state.humanRoot) : 0n;
   const others = state.totalHumanVotingPower - rootWeight;
