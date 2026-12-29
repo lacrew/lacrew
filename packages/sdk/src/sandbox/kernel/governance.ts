@@ -370,7 +370,8 @@ export function removeHuman(ctx: Ctx, human_: Address): void {
 
 /**
  * Rotate the root key here and on each of `rooted`. The old root's Human seat
- * moves to `newRoot` (or is revoked when `newRoot` already holds one).
+ * moves to `newRoot`, replacing any agent seat there (or is revoked when `newRoot`
+ * already holds a Human seat).
  */
 export function rotateRoot(ctx: Ctx, newRoot_: Address, rooted: Address[]): void {
   const state = ctx.world.governance;
@@ -380,11 +381,16 @@ export function rotateRoot(ctx: Ctx, newRoot_: Address, rooted: Address[]): void
   if (newRoot === ZERO_ADDRESS) throw new SimRevert("ZeroAddress");
   const oldRoot = state.humanRoot;
   const newRole = roleOf(state, newRoot);
-  if (newRole === SeatRole.Agent) throw new SimRevert("RootIsAgentSeat", { account: newRoot });
   if (roleOf(state, oldRoot) === SeatRole.Human && newRoot !== oldRoot) {
     const power = powerOf(state, oldRoot);
-    if (newRole === SeatRole.None) setSeat(ctx, newRoot, power, SeatRole.Human);
-    setSeat(ctx, oldRoot, 0n, SeatRole.None);
+    // With another human seated the old seat goes first, which frees its weight;
+    // a sole human's seat can only go once its successor's exists.
+    const oldFirst = state.humanSeatCount > 1n;
+    if (oldFirst) setSeat(ctx, oldRoot, 0n, SeatRole.None);
+    if (newRole !== SeatRole.Human) setSeat(ctx, newRoot, power, SeatRole.Human);
+    if (!oldFirst) setSeat(ctx, oldRoot, 0n, SeatRole.None);
+  } else if (newRole === SeatRole.Agent) {
+    throw new SimRevert("RootIsAgentSeat", { account: newRoot });
   }
   state.humanRoot = newRoot;
   emit(ctx, self, CONTRACT, "RootRotated", { oldRoot, newRoot });
@@ -407,6 +413,13 @@ function authorizeSeatAdmin(ctx: Ctx): void {
   if (isSelf(ctx)) return;
   if (state.humanSeatCount === 0n && ctx.sender === state.humanRoot) return;
   throw new SimRevert("NotGovernance", { caller: ctx.sender });
+}
+
+/** A change that cuts the other humans' time to veto: direct only for a solo human. */
+function requireGovernanceAmongHumans(ctx: Ctx): void {
+  if (!isSelf(ctx) && ctx.world.governance.humanSeatCount > 1n) {
+    throw new SimRevert("NotGovernance", { caller: ctx.sender });
+  }
 }
 
 /** Single writer for seat state, so the weight sums and the human head count cannot drift. */
@@ -458,6 +471,7 @@ export function setQuorumHumanYes(ctx: Ctx, quorumHumanYes_: bigint): void {
 
 export function setTiming(ctx: Ctx, votingPeriod_: bigint, highTierTimelock_: bigint): void {
   onlyRootOrGovernance(ctx);
+  requireGovernanceAmongHumans(ctx);
   if (
     votingPeriod_ < MIN_VOTING_PERIOD ||
     votingPeriod_ > MAX_VOTING_PERIOD ||
@@ -486,6 +500,7 @@ export function setUnanimityFastPath(ctx: Ctx, enabled: boolean): void {
 
 export function setLowTierDelay(ctx: Ctx, lowTierDelay_: bigint): void {
   onlyRootOrGovernance(ctx);
+  if (lowTierDelay_ < lowTierDelay(ctx)) requireGovernanceAmongHumans(ctx);
   if (lowTierDelay_ > MAX_TIMELOCK) {
     throw new SimRevert("InvalidLowTierDelay", { lowTierDelay: lowTierDelay_ });
   }
@@ -498,6 +513,7 @@ export function setLowTierDelay(ctx: Ctx, lowTierDelay_: bigint): void {
 /** Allow or refuse a selector on the low tier. A governor transfer can never be allowed. */
 export function setLowTierSelector(ctx: Ctx, selector_: Hex, allowed: boolean): void {
   onlyRootOrGovernance(ctx);
+  if (allowed) requireGovernanceAmongHumans(ctx);
   const selector = selector_.toLowerCase();
   if (allowed && isGovernorTransfer(selector)) {
     throw new SimRevert("GovernorTransferNotHighTier");

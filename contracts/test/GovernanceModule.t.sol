@@ -397,7 +397,7 @@ contract GovernanceModuleTest is Test {
     }
 
     function test_setTimingBoundsAndEffect() public {
-        vm.prank(root);
+        vm.prank(address(gov));
         gov.setTiming(1 hours, 0);
 
         address worker = makeAddr("fast-timing");
@@ -414,13 +414,13 @@ contract GovernanceModuleTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(GovernanceModule.InvalidTiming.selector, 30 minutes, 0)
         );
-        vm.prank(root);
+        vm.prank(address(gov));
         gov.setTiming(30 minutes, 0);
 
         vm.expectRevert(
             abi.encodeWithSelector(GovernanceModule.InvalidTiming.selector, 1 days, 31 days)
         );
-        vm.prank(root);
+        vm.prank(address(gov));
         gov.setTiming(1 days, 31 days);
 
         address stranger = makeAddr("timing-stranger");
