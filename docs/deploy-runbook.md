@@ -158,10 +158,47 @@ The PR holds addresses only. Review that `contracts/deployments/<chainId>.json` 
 equal to your deployer address, then merge. A PR opened by Actions does not start CI on its own;
 if you want the checks, close it and reopen it once.
 
-Not covered by this workflow, still open in plan §5: the smoke test of the full flow (step 7) and
-the `lacrew.xyz/protocol` page.
+Then run the smoke test (step 5). Not covered here, still open in plan §5: the
+`lacrew.xyz/protocol` page.
 
-## 5. If a run fails
+## 5. Smoke-test the deployment
+
+The **Smoke test a deployment** workflow (`.github/workflows/smoke-test.yml`) runs plan §5 step 7
+against the addresses you just merged. Under the root it adds a manager and a worker, streams the
+worker an allowance, spends under its cap (ALLOW), spends over it (ESCALATE), approves as the
+manager, raises the cap by proposal, vote and execution, issues and revokes a session key, then
+removes the two agents again.
+
+It sends real testnet transactions from the deployer, so the PR of step 4 must be merged,
+`DEPLOYER_PRIVATE_KEY` must still be the key that deployed (it is the org's human root), and the
+account needs ETH left (step 1.2). The two throwaway agent keys it funds return what they do not
+spend. The asset is `MockUSDC`, which the script mints into the treasury itself.
+
+1. Repository → **Actions** tab → **Smoke test a deployment** in the left list.
+2. **Run workflow** → pick **network** → leave **run_id** empty → green **Run workflow** button.
+3. Open the run. Its summary lists each part of the flow and ends with **Passed.**; the log of the
+   **Smoke test** step has every transaction hash.
+
+### If it says "Not finished"
+
+The run fails with the warning **Not finished: … Run again with run id X after \<time\>**. Nothing
+is broken: the chain is making it wait. After that time, either **Run workflow** again with the same
+network and `X` in **run_id**, or open the old run → **Re-run all jobs**. It does only what is still
+missing.
+
+On a freshly deployed org, where the root is the only human seat, the first run completes in one
+go. It has to wait in these cases:
+
+| It waits for                   | When                                                                    | How long                                                                               |
+| ------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| The next `EpochStreamer` epoch | more smoke runs than days since the deploy (one epoch opens per day)    | up to 1 day                                                                            |
+| A proposal's delay or timelock | another human seat is seated, so the root's vote alone is not unanimous | 1 day to add the agents, 4 days for the rest, at three points in a run (about 2 weeks) |
+| Other seats' votes             | the quorum was raised above the root's voting power                     | until they vote on the proposals the run made                                          |
+
+A proposal that passed lapses 14 days after its delay ends, so do not leave an unfinished run
+longer than that.
+
+## 6. If a run fails
 
 - **Secret not set**: the error names it. Add it (step 1.4) and re-run.
 - **Deployer has no ETH**: fund it (step 1.2) and re-run.
@@ -181,9 +218,9 @@ the `lacrew.xyz/protocol` page.
   stack exists on chain but no branch was pushed. Download the broadcast artifact for the addresses
   and ask for the record to be written from it.
 
-## 6. After a deploy: retire the key
+## 7. After a deploy: retire the key
 
-Testnet keys are cheap but still keys. When you are done with a release, delete
+Testnet keys are cheap but still keys. When you are done with a release, smoke test included, delete
 `DEPLOYER_PRIVATE_KEY` (**Settings** → **Secrets and variables** → **Actions** → trash icon) and
 create a fresh one for the next. The deployer is the human root of the reference org it deployed,
 so rotate the root to a Safe with the High-tier `rotateRoot` proposal if the org is to outlive the key.

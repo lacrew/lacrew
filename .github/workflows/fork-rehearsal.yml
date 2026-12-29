@@ -2,7 +2,8 @@ name: Fork rehearsal
 
 # Stage 0 of docs/deployment-plan.md: the real DeployOrg and DeployProtocol
 # scripts against Anvil forks of Ethereum Sepolia and Base Sepolia, then an
-# independent read-only check (scripts/check-deployment.mjs). Nothing is broadcast to
+# independent read-only check (scripts/check-deployment.mjs), then the smoke test of
+# §5 step 7 (scripts/smoke-test.mjs) on the fork. Nothing is broadcast to
 # a public chain and no key is used: the deployer is generated per run and
 # funded on the fork. Path-filtered to contract changes; it needs the public
 # testnet RPCs, so it is a separate workflow rather than a job in ci.yml.
@@ -15,6 +16,7 @@ on:
       - "contracts/foundry.toml"
       - "scripts/fork-rehearsal.mjs"
       - "scripts/check-deployment.mjs"
+      - "scripts/smoke-test.mjs"
       - "scripts/write-deployment-record.mjs"
       - ".github/workflows/fork-rehearsal.yml"
   push:
@@ -25,6 +27,7 @@ on:
       - "contracts/foundry.toml"
       - "scripts/fork-rehearsal.mjs"
       - "scripts/check-deployment.mjs"
+      - "scripts/smoke-test.mjs"
       - "scripts/write-deployment-record.mjs"
   workflow_dispatch:
 
@@ -45,9 +48,14 @@ jobs:
       - name: Install pinned contract deps
         working-directory: contracts
         run: bash script/install-libs.sh
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 26
+          cache: pnpm
+      # The smoke test needs viem and @lacrew/core.
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @lacrew/core build
       # Override with repository secrets to use a private RPC; the defaults are public.
       - name: Rehearse
         env:
