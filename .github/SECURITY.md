@@ -22,4 +22,4 @@ Do **not** open a public issue for active fund-risk bugs.
 
 ## Notes
 
-Root key compromise is out of protocol scope by design. Prefer passkeys / hardware / multi-human roots.
+A compromised root is bounded only by the other human seats, and not at all in a one-human org (see [SECURITY.md](../SECURITY.md#two-humans-what-a-compromise-of-one-actually-costs)). Prefer passkeys / hardware / multi-human roots.
