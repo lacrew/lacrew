@@ -12,7 +12,7 @@ export function GET(): Response {
 
 > ${siteDescription}
 
-LaCrew has not been audited. It runs on test funds only.
+LaCrew has had an internal audit, not an external one. Use it on test networks only, never with real funds.
 
 ## Pages
 

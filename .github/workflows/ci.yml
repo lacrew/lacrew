@@ -66,6 +66,30 @@ jobs:
       - run: pnpm format:check
       - run: pnpm test
 
+  # QUICKSTART.md walked on a fresh checkout, on the oldest Node it states and
+  # the pinned pnpm, with no secrets: the first ten minutes of a new user.
+  quickstart:
+    name: Quickstart
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.12.0
+          # No pnpm cache: a new user has none either.
+          package-manager-cache: false
+      # The way the quickstart's prerequisites say to get pnpm.
+      - name: Install the pinned pnpm
+        run: npm install -g "$(node -p 'require("./package.json").packageManager')"
+      # Run with node, not `pnpm quickstart:check`: `pnpm local` must be what
+      # installs the dependencies.
+      - run: node scripts/quickstart-check.mjs
+
   # The sandbox simulator held to the contracts it simulates.
   #
   # The sandbox answers reads and writes with no chain, from a TypeScript
