@@ -48,7 +48,9 @@ interface IRootRotatable {
 ///      root rotation or a session issuer change on another contract is forced High tier
 ///      too, alongside governor transfers. The outgoing root cannot veto its own
 ///      replacement once another Human seat has voted yes on it; an org whose only
-///      Human seat is the root keeps that veto.
+///      Human seat is the root keeps that veto. Nor can it block the rotation with the
+///      human quorum: a proposal replacing the root never asks for more yes-weight than
+///      the other Human seats hold, however high `quorumHumanYes` is set.
 ///
 ///      **Seat snapshots.** A proposal is decided on the electorate that existed when it
 ///      was made. Every seat change is checkpointed under a monotonically increasing
@@ -99,7 +101,8 @@ contract GovernanceModule {
     /// @notice What a proposal is decided on, frozen when it is created.
     /// @param seatEpoch The seat epoch votes are weighed at (`seatAt`).
     /// @param unanimityFastPath Whether unanimous human yes skips the proposal's delay.
-    /// @param quorum The tier's effective quorum: yes-weight for Low, human yes-weight for High.
+    /// @param quorum The tier's effective quorum: yes-weight for Low, human yes-weight for High
+    ///        (capped at the non-root human weight for a root rotation).
     /// @param totalVotingPower All seat weight at `seatEpoch`.
     /// @param totalHumanVotingPower Human seat weight at `seatEpoch`; the unanimity bar.
     struct ProposalSnapshot {
@@ -505,7 +508,9 @@ contract GovernanceModule {
     }
 
     /// @notice High-tier human quorum a proposal created now would be held to, capped at
-    ///         seated human weight. An open proposal gates on `proposalSnapshots(id).quorum`.
+    ///         seated human weight. A root rotation is further capped at the weight of the
+    ///         Human seats other than the root's. An open proposal gates on
+    ///         `proposalSnapshots(id).quorum`.
     function effectiveQuorumHumanYes() public view returns (uint256) {
         uint256 available = totalHumanVotingPower;
         if (available > 0 && available < quorumHumanYes) return available;
@@ -559,11 +564,24 @@ contract GovernanceModule {
         proposalSnapshots[proposalId] = ProposalSnapshot({
             seatEpoch: seatEpoch,
             unanimityFastPath: unanimityFastPath,
-            quorum: tier == Tier.High ? effectiveQuorumHumanYes() : effectiveQuorumYes(),
+            quorum: _quorumFor(proposals[proposalId]),
             totalVotingPower: totalVotingPower,
             totalHumanVotingPower: totalHumanVotingPower
         });
         emit ProposalCreated(proposalId, msg.sender, tier, target, actionHash);
+    }
+
+    /// @dev The quorum snapshotted for a new proposal. The root sets `quorumHumanYes`
+    ///      directly, so a quorum that needed its own yes to replace it would let a
+    ///      compromised key refuse its replacement. A root that is the only human keeps
+    ///      the full quorum, which its own weight can meet.
+    function _quorumFor(Proposal storage p) private view returns (uint256 quorum) {
+        if (p.tier != Tier.High) return effectiveQuorumYes();
+        quorum = effectiveQuorumHumanYes();
+        if (!_rotatesRootAway(p)) return quorum;
+        uint256 others = totalHumanVotingPower;
+        if (seatRole[humanRoot] == SeatRole.Human) others -= votingPower[humanRoot];
+        if (others > 0 && others < quorum) quorum = others;
     }
 
     /// @dev Every step of moving a governed contract's governance: bind, name a successor,

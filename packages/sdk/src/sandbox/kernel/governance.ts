@@ -565,7 +565,7 @@ export function propose(ctx: Ctx, tier: number, target_: Address, data: Hex): bi
   state.proposalSnapshots[proposalId.toString()] = {
     seatEpoch: state.seatEpoch,
     unanimityFastPath: state.unanimityFastPath,
-    quorum: tier === Tier.High ? effectiveQuorumHumanYes(ctx) : effectiveQuorumYes(ctx),
+    quorum: quorumFor(ctx, state.proposals[proposalId.toString()]!),
     totalVotingPower: state.totalVotingPower,
     totalHumanVotingPower: state.totalHumanVotingPower,
   };
@@ -577,6 +577,22 @@ export function propose(ctx: Ctx, tier: number, target_: Address, data: Hex): bi
     actionHash,
   });
   return proposalId;
+}
+
+/**
+ * The quorum snapshotted for a new proposal. A root rotation never asks for more
+ * than the Human seats other than the root hold, so the root cannot refuse its
+ * replacement by raising the quorum. A sole-human root keeps the full quorum.
+ */
+function quorumFor(ctx: Ctx, p: ProposalRecord): bigint {
+  const state = ctx.world.governance;
+  if (p.tier !== Tier.High) return effectiveQuorumYes(ctx);
+  const quorum = effectiveQuorumHumanYes(ctx);
+  if (!rotatesRootAway(state, p)) return quorum;
+  const rootWeight =
+    roleOf(state, state.humanRoot) === SeatRole.Human ? powerOf(state, state.humanRoot) : 0n;
+  const others = state.totalHumanVotingPower - rootWeight;
+  return others > 0n && others < quorum ? others : quorum;
 }
 
 /**
