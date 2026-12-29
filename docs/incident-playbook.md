@@ -76,6 +76,10 @@ This needs a second human who is seated **before** the incident. With the root a
 human, whoever holds its key is the whole electorate and nothing onchain recovers the org. Make
 the root a multisig (Safe) so that one leaked key is not enough.
 
+The root cannot hold its seat by raising `quorumHumanYes`: a rotation proposal never asks for
+more yes weight than the humans other than the root hold. With several of them, a raised quorum
+can require all of them.
+
 The other humans' combined yes weight must also **exceed** the root's weight. The outgoing root
 can still vote no on its own rotation, and a High-tier proposal passes only with more human yes
 than no weight: at equal weight (2 against 2) the rotation closes as `Defeated`, and `execute`
@@ -107,21 +111,26 @@ created with.
    - **Root policy stack:** it is bound to the old address. Propose
      `EscalationRouter.setNodePolicy(newRoot, policyOf(oldRoot))`, then
      `setNodePolicy(oldRoot, address(0))`.
-   - **Anything the old key changed while it could:** agent voting seats, governance quorums,
-     timing and low-tier selectors, `SessionRegistry.maxIssuerTtl` and
+   - **Anything the old key changed while it could:** agent voting seats, governance quorums
+     (a raised `quorumHumanYes` still applies to every other proposal, so the new root resets it
+     with `setQuorumHumanYes` before step 4), timing and low-tier selectors, `SessionRegistry.maxIssuerTtl` and
      `SessionRegistry.escalationRouter`.
 4. Recover the funds with steps 2 to 5 above.
 
 **Known limits:** until it loses its seat, the root keeps its direct admin over governance
-parameters and agent seats. A multisig root is the defence against all three:
+parameters and agent seats. A multisig root is the defence against these:
 
-- Raising `quorumHumanYes` above the other humans' combined voting weight before the rotation is
-  _proposed_ means it needs the compromised key's own yes and cannot pass. An open proposal keeps the quorum
-  it was created with, so propose the rotation early.
 - `setTiming(1 hours, 0)` before proposing a withdrawal leaves the other humans one hour to veto
   it, pause or not. Watch `TimingUpdated`.
 - Giving an unseated `newRoot` an agent seat (`setVotingPower`) makes the rotation revert, which
   is why step 2 names a seated human.
+- With three or more humans, raising `quorumHumanYes` makes the rotation need every human other
+  than the root, so one who cannot be reached stalls it.
+- The root can veto a rotation until another human has voted yes. Proposing is not voting, so
+  send the proposal and the yes vote together (one batch from a multisig) or through a private
+  mempool.
+- Lengthening `setTiming` before the rotation is proposed (up to 30 days each for the voting
+  period and the timelock) delays it, without stopping it.
 
 ## Rehearsal
 
