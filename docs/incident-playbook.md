@@ -78,7 +78,12 @@ the root a multisig (Safe) so that one leaked key is not enough.
 
 The root cannot hold its seat by raising `quorumHumanYes`: a `GovernanceModule.rotateRoot`
 proposal never asks for more yes weight than the humans other than the root hold. With several of
-them, a raised quorum can require all of them.
+them, a raised quorum can require all of them. Nor can it hold it with an agent seat on
+`newRoot`: the rotation turns that seat into the human one it moves.
+
+With a second human seated, the root alone cannot call `setTiming`, shorten `lowTierDelay` or
+allow-list a low-tier selector. Those take a governance proposal, so the other humans keep their
+time to veto.
 
 The other humans' combined yes weight must also **exceed** the root's weight. The outgoing root
 can still vote no on its own rotation, and a High-tier proposal passes only with more human yes
@@ -96,9 +101,9 @@ created with.
 2. They **propose** `GovernanceModule.rotateRoot(newRoot, [OrgRegistry, SessionRegistry])`, vote
    yes and execute after the timelock. Once another human has voted yes, the outgoing root
    cannot veto it, but it can still vote no, so the yes weight must exceed the root's (see
-   above). Read the proposal state to confirm it executed. Name a **seated human** as `newRoot` (their own address, if their node sits
-   directly under the root): the old key cannot turn that address into an agent seat. Seat
-   a new second human afterwards.
+   above). Read the proposal state to confirm it executed. Name a **seated human** as `newRoot`
+   (their own address, if their node sits directly under the root) or a fresh key with no node
+   in the org chart. Seat a new second human afterwards.
 3. **Clean up** what rotation does not move:
    - **Session issuer:** if the old key named another one (`SessionRegistry.issuer()`), it
      survives the rotation. The new root calls `setIssuer(newRoot)` directly.
@@ -113,24 +118,24 @@ created with.
      `setNodePolicy(oldRoot, address(0))`.
    - **Anything the old key changed while it could:** agent voting seats, governance quorums
      (a raised `quorumHumanYes` still applies to every other proposal, so the new root resets it
-     with `setQuorumHumanYes` before step 4), timing and low-tier selectors,
-     `SessionRegistry.maxIssuerTtl` and `SessionRegistry.escalationRouter`.
+     with `setQuorumHumanYes` before step 4), timing, the low-tier delay and selectors (with two
+     or more humans left, changing the timing, shortening the delay or allowing a selector takes
+     a proposal), `SessionRegistry.maxIssuerTtl` and `SessionRegistry.escalationRouter`.
 4. Recover the funds with steps 2 to 5 above.
 
 **Known limits:** until it loses its seat, the root keeps its direct admin over governance
 parameters and agent seats. A multisig root is the defence against these:
 
-- `setTiming(1 hours, 0)` before proposing a withdrawal leaves the other humans one hour to veto
-  it, pause or not. Watch `TimingUpdated`.
-- Giving an unseated `newRoot` an agent seat (`setVotingPower`) makes the rotation revert, which
-  is why step 2 names a seated human.
+- Lowering a `quorumHumanYes` the org had raised above 1 lets the root's own yes carry a
+  High-tier proposal again. The veto window still applies, so watch `QuorumHumanYesUpdated`.
+- The root alone can propose hiring a fresh `newRoot` as an agent node on the low tier, after
+  which `OrgRegistry` refuses it as a root (`InvalidRoot`). Veto that hire within
+  `lowTierDelay` (1 day by default), or name a seated human.
 - With three or more humans, raising `quorumHumanYes` makes the rotation need every human other
   than the root, so one who cannot be reached stalls it.
 - The root can veto a rotation until another human has voted yes. Proposing is not voting, so
   send the proposal and the yes vote together (one batch from a multisig) or through a private
   mempool.
-- Lengthening `setTiming` before the rotation is proposed (up to 30 days each for the voting
-  period and the timelock) delays it, without stopping it.
 
 ## Rehearsal
 
