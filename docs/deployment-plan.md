@@ -161,6 +161,19 @@ Steps 3–7 should end up as a **manually-dispatched GitHub Actions workflow**
 flags, and the run log is the audit trail. Mainnet keeps a human holding a hardware key in the
 loop, but runs the same script with the same assertions.
 
+### Handing the root over
+
+`DeployOrg` leaves the deployer as the root. A High-tier `rotateRoot` proposal moves the root, its
+voting seat and the `OrgRegistry` and `SessionRegistry` roots to the Safe, and two things stay
+behind. The hand-over is complete only when both are moved too:
+
+- **Payroll:** the deployer is still `EpochStreamer.operator`. It calls `setOperator(newRoot)`.
+- **Root policy stack:** it is still bound to the deployer. The new root proposes
+  `EscalationRouter.setNodePolicy(newRoot, rootStack)`, then `setNodePolicy(oldRoot, address(0))`
+  to clear the old one.
+
+Click-paths, and when to run the §5 step 5 check: [runbook](./deploy-runbook.md) §8.
+
 ## 6. Stages, entry and exit
 
 ### Stage 0: Fork rehearsal (no public chain)
@@ -208,7 +221,7 @@ loop, but runs the same script with the same assertions.
 
 - **Enter:** the go/no-go checklist (§7) is all yes.
 - **Do:** run the §5 procedure with the hardware-wallet deployer from the audited tag. Then
-  hand `MarketplacePayments` governance to the Safe and confirm the handoff with a Safe
+  hand the reference org's root to its Safe (§5, "Handing the root over"), hand `MarketplacePayments` governance to the Safe and confirm the handoff with a Safe
   transaction.
 - **Guardrails for the first weeks:** the cloud only offers mainnet to design partners. The
   SDK/CLI show a per-org treasury guidance cap (e.g. "beta: keep under $X"). Default spend caps
