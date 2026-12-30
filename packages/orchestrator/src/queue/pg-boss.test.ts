@@ -1,6 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { getDatabaseUrl } from "@lacrew/db";
+import {
+  DEFAULT_ORG_ID,
+  clearEpochClearedMark,
+  getDatabaseSchema,
+  getDatabaseUrl,
+} from "@lacrew/db";
+import { bootEpochCron } from "../epochCadence.js";
+import { closeSharedDb, sharedDb } from "../dbPool.js";
 import { PgBossQueue } from "./pg-boss.js";
 
 describe("PgBossQueue", () => {
@@ -21,5 +28,54 @@ describe("PgBossQueue", () => {
 
     await q.stop();
     assert.equal(q.status().ready, false);
+  });
+
+  // This test rewrites the epoch schedule and its clear mark, so it runs only
+  // in a schema of its own (DATABASE_SCHEMA), never beside a live orchestrator.
+  it("keeps a cleared schedule cleared across a restart", async (t) => {
+    if (!getDatabaseUrl() || !getDatabaseSchema()) {
+      t.skip("DATABASE_URL and DATABASE_SCHEMA (a schema of its own) not set");
+      return;
+    }
+
+    const before = new PgBossQueue();
+    await before.start();
+    try {
+      await before.scheduleEpoch("0 0 * * 0");
+      await before.unscheduleEpoch();
+      assert.equal(await before.getScheduledEpochCron(), null);
+    } finally {
+      await before.stop();
+    }
+
+    // A restart reads the durable queue again, with the env default set.
+    const after = new PgBossQueue();
+    await after.start();
+    try {
+      const cleared = await after.isEpochCleared();
+      assert.equal(cleared, true, "the clear survives the restart");
+      const cron = bootEpochCron({
+        cleared,
+        persisted: await after.getScheduledEpochCron(),
+        envDefault: "*/5 * * * *",
+      });
+      assert.equal(cron, null, "boot arms nothing, not the env default");
+      if (cron) await after.scheduleEpoch(cron);
+      else await after.unscheduleEpoch();
+      assert.equal(await after.getScheduledEpochCron(), null, "no pay period schedule runs");
+
+      // Setting a cadence again is not a clear any more.
+      await after.scheduleEpoch("0 0 * * 0");
+      assert.equal(await after.isEpochCleared(), false);
+    } finally {
+      await after.stop();
+      // Leave the schema as this test found it: no clear mark, no schedule.
+      const tidy = new PgBossQueue();
+      await tidy.start();
+      await tidy.unscheduleEpoch();
+      await clearEpochClearedMark(sharedDb(), DEFAULT_ORG_ID);
+      await tidy.stop();
+      await closeSharedDb();
+    }
   });
 });

@@ -26,6 +26,7 @@ export {
   type AuditReadOptions,
 } from "./audit.js";
 export { loadSandboxState, saveSandboxState, type SandboxStateRow } from "./sandbox.js";
+export { markEpochCleared, clearEpochClearedMark, isEpochCleared } from "./epochSchedule.js";
 export { deleteOrg, getOrg, listOrgs, setOrgEpoch, upsertOrg, type OrgRow } from "./orgs.js";
 export {
   insertTxGas,

@@ -46,6 +46,12 @@ export interface QueueProvider {
    */
   unscheduleEpoch(): Promise<void>;
   /**
+   * True when the epoch schedule was cleared on purpose and not set since.
+   * Durable providers keep this across restarts, so boot can tell a cleared
+   * schedule from one never set and must not arm the default in its place.
+   */
+  isEpochCleared(): Promise<boolean>;
+  /**
    * The persisted epoch cron, if one is already scheduled. Durable providers
    * survive restarts, so boot can honor a runtime-set cadence instead of
    * clobbering it with the env default. Returns null when nothing is scheduled.

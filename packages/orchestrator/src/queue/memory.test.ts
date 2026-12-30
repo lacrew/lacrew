@@ -125,6 +125,17 @@ describe("InMemoryQueue", () => {
     }
   });
 
+  it("remembers a clear until the schedule is set again", async () => {
+    const q = new InMemoryQueue();
+    await q.start({ onEpoch: async () => {} });
+    assert.equal(await q.isEpochCleared(), false, "never set is not cleared");
+    await q.unscheduleEpoch();
+    assert.equal(await q.isEpochCleared(), true);
+    await q.scheduleEpoch("0 0 * * 0");
+    assert.equal(await q.isEpochCleared(), false);
+    await q.stop();
+  });
+
   it("stops firing epochs after unscheduleEpoch()", async () => {
     const prev = process.env.EPOCH_INTERVAL_MS;
     process.env.EPOCH_INTERVAL_MS = "20";

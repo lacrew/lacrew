@@ -28,6 +28,7 @@ export class InMemoryQueue implements QueueProvider {
   private readonly pending: Array<{ name: QueueJobName; data?: Record<string, unknown> }> = [];
   private epochTimer: ReturnType<typeof setInterval> | null = null;
   private epochSchedule: string | null = null;
+  private epochCleared = false;
   private flowCronTimer: ReturnType<typeof setInterval> | null = null;
   private flowCronSchedule: string | null = null;
   /** Detached webhook jobs still in flight; awaited by `drain()`. */
@@ -98,19 +99,12 @@ export class InMemoryQueue implements QueueProvider {
    * observable. Arbitrary crons (or intervals past setInterval's range) record
    * the schedule for status but don't tick here — HTTP POST /epoch still runs.
    */
-  async unscheduleEpoch(): Promise<void> {
-    if (this.epochTimer) {
-      clearInterval(this.epochTimer);
-      this.epochTimer = null;
-    }
-    this.epochSchedule = null;
-  }
-
   async scheduleEpoch(cron: string): Promise<void> {
     if (this.epochTimer) {
       clearInterval(this.epochTimer);
       this.epochTimer = null;
     }
+    this.epochCleared = false;
 
     const override = Number(process.env.EPOCH_INTERVAL_MS ?? 0);
     const hasOverride = Number.isFinite(override) && override > 0;
@@ -132,6 +126,20 @@ export class InMemoryQueue implements QueueProvider {
       });
     }, ms);
     this.epochTimer.unref?.();
+  }
+
+  /** Stop the epoch job and remember that it was cleared, not never set. */
+  async unscheduleEpoch(): Promise<void> {
+    if (this.epochTimer) {
+      clearInterval(this.epochTimer);
+      this.epochTimer = null;
+    }
+    this.epochSchedule = null;
+    this.epochCleared = true;
+  }
+
+  async isEpochCleared(): Promise<boolean> {
+    return this.epochCleared;
   }
 
   async getScheduledEpochCron(): Promise<string | null> {
