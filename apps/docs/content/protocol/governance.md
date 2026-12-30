@@ -69,7 +69,7 @@ There is no key that can hand out a human seat. `admitHuman` / `removeHuman` —
 
 **The last human seat cannot be revoked** (`LastHumanSeat`) — not by `removeHuman`, not by demoting it to an agent seat. Agent yes-weight never satisfies high tier, so an org with no human left would be frozen rather than agent-run.
 
-Veto is shared, not delegated: every funded human seat holds it outright, with no quorum and no delay. The root's _extra_ privileges (quorums, timing, agent seats) hold only while it still holds a human seat of its own — revoke the seat and the address is a stranger to the module. The one carve-out is a module deployed with `rootPower_ = 0`: while `humanSeatCount` is zero, the root may seat the first human directly, and the carve-out closes behind it.
+Veto is shared, not delegated: every funded human seat holds it outright, with no quorum and no delay. The root's _extra_ privileges (quorums, agent seats and, while it is the only human, timing) hold only while it still holds a human seat of its own — revoke the seat and the address is a stranger to the module. The one carve-out is a module deployed with `rootPower_ = 0`: while `humanSeatCount` is zero, the root may seat the first human directly, and the carve-out closes behind it.
 
 A seat with power 0 is a revoked seat, not an observer — `vote()` reverts `NoVotingPower` on any proposal created after the revocation, and veto rights derive from funded human seats. Watching without voting is a workspace concern, not a chain one.
 
@@ -77,7 +77,7 @@ In the tree, extra humans are `HumanRoot` nodes parented to the org's single roo
 
 ## Configuration
 
-All parameters are onchain. Everything above the seat rows is adjustable by the root directly (while it holds a human seat) or via a High-tier proposal targeting the module; the human roster is governance-only:
+All parameters are onchain. Everything above the seat rows is adjustable by the root directly (while it holds a human seat) or via a High-tier proposal targeting the module; the human roster is governance-only. Once a second human is seated, `setTiming`, a shorter `lowTierDelay` and allow-listing a low-tier selector take a proposal too, so the root cannot cut the others' time to veto on its own:
 
 | Parameter                                 | Default                                                                   | Setter                                         |
 | ----------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------- |

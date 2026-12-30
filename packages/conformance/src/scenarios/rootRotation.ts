@@ -231,6 +231,29 @@ export const rootRotationScenarios: Scenario[] = [
     b.expect({ seats: { stranger: { power: 2n, role: "human" } } });
   }),
 
+  governed("with a second human seated the root cannot cut their veto window", (b) => {
+    b.pass({ to: "@registry", fn: "addNode", args: ["human2", KIND.human, "root"] }, HIGH);
+    b.pass({ to: "@gov", fn: "admitHuman", args: ["human2", 2n] }, HIGH);
+    b.reverts("NotGovernance", "root", "@gov", "setTiming", [3600n, 0n]);
+    b.reverts("NotGovernance", "root", "@gov", "setLowTierDelay", [0n]);
+    b.reverts("NotGovernance", "root", "@gov", "setLowTierSelector", ["0xdeadbeef", true]);
+    // Tightening the low tier stays with the root.
+    b.call("root", "@gov", "setLowTierSelector", ["0xdeadbeef", false]);
+    b.call("root", "@gov", "setLowTierDelay", [172_800n]);
+    b.pass({ to: "@gov", fn: "setTiming", args: [3600n, 0n] }, HIGH, ["root", "human2"]);
+  }),
+
+  governed("an agent seat cannot keep the root from being rotated onto its holder", (b) => {
+    b.pass({ to: "@registry", fn: "addNode", args: ["human2", KIND.human, "root"] }, HIGH);
+    b.pass({ to: "@gov", fn: "admitHuman", args: ["human2", 2n] }, HIGH);
+    const rotation = b.propose("human2", HIGH, ROTATION);
+    b.vote("human2", rotation);
+    b.call("root", "@gov", "setVotingPower", ["stranger", 7n, SEAT.agent]);
+    b.warp(5 * 86_400);
+    b.execute("human2", rotation);
+    b.expect({ seats: { stranger: { power: 2n, role: "human" } } });
+  }),
+
   governed("a sole human root keeps its veto on its own rotation", (b) => {
     const id = b.propose("root", HIGH, ROTATION);
     b.vote("root", id);

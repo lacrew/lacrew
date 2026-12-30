@@ -41,6 +41,11 @@ interface IRootRotatable {
 ///      revokes the root's seat revokes its veto and its parameter admin with it, so
 ///      "root" is a seat that can change hands, not a permanent key.
 ///
+///      Once a second Human seat exists, the root alone can no longer change the voting
+///      period or timelock, shorten the low-tier delay, or allow-list a low-tier
+///      selector: each decides how long the other humans have to veto, so each takes
+///      governance. A solo human sets them directly.
+///
 ///      **Root rotation.** The root key itself is replaceable: `rotateRoot` moves it, its
 ///      seat, and — in the same transaction — the root of every contract that names one
 ///      (OrgRegistry, SessionRegistry), so a lost or compromised key is a High-tier
@@ -51,7 +56,8 @@ interface IRootRotatable {
 ///      Human seat is the root keeps that veto. Nor can it block the rotation with the
 ///      human quorum: a proposal calling this module's `rotateRoot` to replace the root
 ///      never asks for more yes-weight than the other Human seats hold, however high
-///      `quorumHumanYes` is set.
+///      `quorumHumanYes` is set. Nor with an agent seat on the new root: the rotation
+///      turns it into the Human seat it moves.
 ///
 ///      **Seat snapshots.** A proposal is decided on the electorate that existed when it
 ///      was made. Every seat change is checkpointed under a monotonically increasing
@@ -268,7 +274,8 @@ contract GovernanceModule {
     error GovernorTransferNotHighTier();
     error WithdrawNotHighTier();
     error RootAuthorityNotHighTier();
-    /// @dev A root is a human; an agent seat cannot be handed one.
+    /// @dev A root is a human; an agent seat cannot be handed one. A rotation that moves
+    ///      a Human seat converts the agent seat instead.
     error RootIsAgentSeat(address account);
     /// @dev The action is not allow-listed for the low tier; propose it as High tier.
     error ActionNotLowTier(bytes4 selector);
@@ -418,8 +425,9 @@ contract GovernanceModule {
     ///         (OrgRegistry, SessionRegistry — any contract exposing `rotateRoot(address)`
     ///         with this module as its governor). Governance only, so always High tier:
     ///         the human quorum, the timelock and the veto window all apply.
-    /// @dev The old root's Human seat moves to `newRoot` with its weight; if `newRoot`
-    ///      already holds a Human seat (a partner being promoted), the old seat is simply
+    /// @dev The old root's Human seat moves to `newRoot` with its weight, replacing any
+    ///      agent seat there, which the root can grant on its own; if `newRoot` already
+    ///      holds a Human seat (a partner being promoted), the old seat is simply
     ///      revoked. Either way the retired key loses its veto, its direct admin and its
     ///      vote on every proposal created from then on, in the same step it loses the
     ///      root. On proposals already open it keeps its snapshot weight, like any seat
@@ -435,11 +443,17 @@ contract GovernanceModule {
         if (newRoot == address(0)) revert ZeroAddress();
         address oldRoot = humanRoot;
         SeatRole newRole = seatRole[newRoot];
-        if (newRole == SeatRole.Agent) revert RootIsAgentSeat(newRoot);
         if (seatRole[oldRoot] == SeatRole.Human && newRoot != oldRoot) {
             uint256 power = votingPower[oldRoot];
-            if (newRole == SeatRole.None) _setSeat(newRoot, power, SeatRole.Human);
-            _setSeat(oldRoot, 0, SeatRole.None);
+            // With another human seated the old seat goes first, which frees its weight:
+            // agent seats filling the total cannot overflow the new one. A sole human's
+            // seat can only go once its successor's exists.
+            bool oldFirst = humanSeatCount > 1;
+            if (oldFirst) _setSeat(oldRoot, 0, SeatRole.None);
+            if (newRole != SeatRole.Human) _setSeat(newRoot, power, SeatRole.Human);
+            if (!oldFirst) _setSeat(oldRoot, 0, SeatRole.None);
+        } else if (newRole == SeatRole.Agent) {
+            revert RootIsAgentSeat(newRoot);
         }
         humanRoot = newRoot;
         emit RootRotated(oldRoot, newRoot);
@@ -463,11 +477,13 @@ contract GovernanceModule {
     }
 
     /// @notice Update the voting window and high-tier timelock for future proposals.
-    ///         Existing proposals keep the deadline/eta captured at creation.
+    ///         Existing proposals keep the deadline/eta captured at creation. Governance
+    ///         only once a second human is seated.
     function setTiming(uint256 votingPeriod_, uint256 highTierTimelock_)
         external
         onlyRootOrGovernance
     {
+        _requireGovernanceAmongHumans();
         if (
             votingPeriod_ < MIN_VOTING_PERIOD || votingPeriod_ > MAX_VOTING_PERIOD
                 || highTierTimelock_ > MAX_TIMELOCK
@@ -486,18 +502,28 @@ contract GovernanceModule {
     }
 
     /// @notice Update the minimum age of a low-tier proposal before it may execute.
+    ///         Shortening it is governance only once a second human is seated.
     function setLowTierDelay(uint256 lowTierDelay_) external onlyRootOrGovernance {
+        if (lowTierDelay_ < lowTierDelay) _requireGovernanceAmongHumans();
         if (lowTierDelay_ > MAX_TIMELOCK) revert InvalidLowTierDelay(lowTierDelay_);
         lowTierDelay = lowTierDelay_;
         emit LowTierDelayUpdated(lowTierDelay_);
     }
 
     /// @notice Allow or refuse a function selector on the low tier. A governor transfer
-    ///         can never be allow-listed.
+    ///         can never be allow-listed. Allowing one is governance only once a second
+    ///         human is seated.
     function setLowTierSelector(bytes4 selector, bool allowed) external onlyRootOrGovernance {
+        if (allowed) _requireGovernanceAmongHumans();
         if (allowed && _isGovernorTransfer(selector)) revert GovernorTransferNotHighTier();
         lowTierSelector[selector] = allowed;
         emit LowTierSelectorUpdated(selector, allowed);
+    }
+
+    /// @dev For a change that takes away the time other humans have to veto: the root
+    ///      makes it directly only while no second human is seated.
+    function _requireGovernanceAmongHumans() private view {
+        if (msg.sender != address(this) && humanSeatCount > 1) revert NotGovernance(msg.sender);
     }
 
     /// @notice Low-tier quorum a proposal created now would be held to: never more

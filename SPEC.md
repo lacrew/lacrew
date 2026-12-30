@@ -399,6 +399,12 @@ holds a funded `Human` seat (or while nobody does). Governance that revokes the
 root's seat revokes its parameter admin and its veto with it. "Root" is a seat
 that can change hands, not a permanent key.
 
+Once a second human is seated, the root alone can no longer call `setTiming`,
+shorten `lowTierDelay` or allow-list a low-tier selector (`NotGovernance`).
+Each decides how long the other humans have to veto, so each runs as an executed
+proposal. A solo human sets them directly, and open proposals keep the deadline
+and `eta` they were created with.
+
 **Observer seats are not modelled.** A seat with power 0 is a revoked seat —
 `setVotingPower` coerces role `None` at zero weight, and `vote()` reverts
 `NoVotingPower` on any proposal created after the revocation. A human who should watch without voting is an off-chain
@@ -425,7 +431,9 @@ rooted)` moves it in one transaction:
   vote on every proposal created after the rotation. On proposals already open
   it keeps its snapshot weight (§6.3), and the new key cannot vote on them;
   any remaining human, the new root included, can veto them. An `Agent` seat
-  cannot become the root (`RootIsAgentSeat`).
+  on `newRoot`, which the old root can grant on its own, becomes the `Human`
+  seat that moves. With no `Human` seat to move, an agent cannot become the
+  root (`RootIsAgentSeat`).
 - **every contract in `rooted`** — each is called with `rotateRoot(newRoot)`
   and must have this module as its governor. In a deployed org that is the
   `OrgRegistry` (the tree's top node, and with it `EscalationRouter.resolve`'s
