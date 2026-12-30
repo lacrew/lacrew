@@ -202,3 +202,14 @@ jobs:
           src/crewBindings.test.ts src/auditStore.test.ts src/runtimeStore.test.ts
           src/gasStore.test.ts src/sandboxLedger.test.ts src/orgScope.test.ts
           src/multiOrg.test.ts
+      # The pay schedule restart tests skip without DATABASE_SCHEMA as well, and
+      # they rewrite the epoch schedule and its clear mark, so they get a schema
+      # of their own. DATABASE_SCHEMA stays off the job above: those store tests
+      # use the default schema. The migrate step creates this schema first.
+      - name: Pay schedule restart tests (own schema)
+        env:
+          DATABASE_SCHEMA: pay_schedule_ci
+        run: >-
+          pnpm --filter @lacrew/db db:migrate &&
+          pnpm --filter @lacrew/orchestrator exec node --import tsx --test
+          src/queue/pg-boss.test.ts
