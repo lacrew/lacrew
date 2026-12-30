@@ -3,9 +3,10 @@ name: Fork rehearsal
 # Stage 0 of docs/deployment-plan.md: the real DeployOrg and DeployProtocol
 # scripts against Anvil forks of Ethereum Sepolia and Base Sepolia, then an
 # independent read-only check (scripts/check-deployment.mjs), then the smoke test of
-# §5 step 7 (scripts/smoke-test.mjs) on the fork. Nothing is broadcast to
-# a public chain and no key is used: the deployer is generated per run and
-# funded on the fork. Path-filtered to contract changes; it needs the public
+# §5 step 7 (scripts/smoke-test.mjs) on the fork, and the incident playbook
+# (scripts/rehearse-incident.mjs) on an Ethereum Sepolia fork. Nothing is
+# broadcast to a public chain and no key is used: accounts are generated per run
+# and funded on the fork. Path-filtered to contract changes; it needs the public
 # testnet RPCs, so it is a separate workflow rather than a job in ci.yml.
 
 on:
@@ -15,6 +16,7 @@ on:
       - "contracts/script/**"
       - "contracts/foundry.toml"
       - "scripts/fork-rehearsal.mjs"
+      - "scripts/rehearse-incident.mjs"
       - "scripts/check-deployment.mjs"
       - "scripts/smoke-test.mjs"
       - "scripts/write-deployment-record.mjs"
@@ -26,6 +28,7 @@ on:
       - "contracts/script/**"
       - "contracts/foundry.toml"
       - "scripts/fork-rehearsal.mjs"
+      - "scripts/rehearse-incident.mjs"
       - "scripts/check-deployment.mjs"
       - "scripts/smoke-test.mjs"
       - "scripts/write-deployment-record.mjs"
@@ -62,3 +65,7 @@ jobs:
           SEPOLIA_FORK_URL: ${{ secrets.SEPOLIA_FORK_URL }}
           BASE_SEPOLIA_FORK_URL: ${{ secrets.BASE_SEPOLIA_FORK_URL }}
         run: node scripts/fork-rehearsal.mjs
+      - name: Rehearse the incident playbook
+        env:
+          SEPOLIA_FORK_URL: ${{ secrets.SEPOLIA_FORK_URL }}
+        run: pnpm rehearse:incident
