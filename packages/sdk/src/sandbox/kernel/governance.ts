@@ -415,7 +415,7 @@ function authorizeSeatAdmin(ctx: Ctx): void {
   throw new SimRevert("NotGovernance", { caller: ctx.sender });
 }
 
-/** A change that cuts the other humans' time to veto: direct only for a solo human. */
+/** A change that cuts the other humans' time to veto, or sets the human quorum: direct only for a solo human. */
 function requireGovernanceAmongHumans(ctx: Ctx): void {
   if (!isSelf(ctx) && ctx.world.governance.humanSeatCount > 1n) {
     throw new SimRevert("NotGovernance", { caller: ctx.sender });
@@ -463,6 +463,7 @@ export function setQuorumYes(ctx: Ctx, quorumYes_: bigint): void {
 export function setQuorumHumanYes(ctx: Ctx, quorumHumanYes_: bigint): void {
   onlyRootOrGovernance(ctx);
   if (quorumHumanYes_ === 0n) throw new SimRevert("ZeroQuorum");
+  requireGovernanceAmongHumans(ctx);
   ctx.world.governance.quorumHumanYes = quorumHumanYes_;
   emit(ctx, ctx.world.addresses.governanceModule, CONTRACT, "QuorumHumanYesUpdated", {
     quorumHumanYes: quorumHumanYes_,

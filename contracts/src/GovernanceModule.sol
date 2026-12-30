@@ -35,16 +35,18 @@ interface IRootRotatable {
 ///      removed would leave agent seats as the only electorate, which is the one outcome
 ///      the tier split exists to prevent.
 ///
-///      The root address keeps its direct admin over the non-seat parameters (quorums,
-///      timing, agent seats) only while it holds a funded Human seat — or while nobody
-///      does, the bootstrap of an org deployed with `rootPower_ = 0`. Governance that
+///      The root address keeps its direct admin over the low-tier quorum and agent seats,
+///      and over the other parameters while no second human is seated, only while it holds
+///      a funded Human seat — or while nobody does, the bootstrap of an org deployed with
+///      `rootPower_ = 0`. Governance that
 ///      revokes the root's seat revokes its veto and its parameter admin with it, so
 ///      "root" is a seat that can change hands, not a permanent key.
 ///
 ///      Once a second Human seat exists, the root alone can no longer change the voting
-///      period or timelock, shorten the low-tier delay, or allow-list a low-tier
-///      selector: each decides how long the other humans have to veto, so each takes
-///      governance. A solo human sets them directly.
+///      period or timelock, shorten the low-tier delay, allow-list a low-tier selector,
+///      or set `quorumHumanYes`: the first three decide how long the other humans have to
+///      veto, and the quorum decides how much human yes a High-tier proposal needs, so each
+///      takes governance. A solo human sets them directly.
 ///
 ///      **Root rotation.** The root key itself is replaceable: `rotateRoot` moves it, its
 ///      seat, and — in the same transaction — the root of every contract that names one
@@ -469,9 +471,13 @@ contract GovernanceModule {
         emit QuorumYesUpdated(quorumYes_);
     }
 
-    /// @notice Update the human-seat yes quorum (high tier final say).
+    /// @notice Update the human-seat yes quorum (high tier final say). Governance only
+    ///         once a second human is seated, in both directions. The root can still
+    ///         propose a change: its own yes carries it when its weight meets the current
+    ///         quorum, unless another human vetoes it or votes it down.
     function setQuorumHumanYes(uint256 quorumHumanYes_) external onlyRootOrGovernance {
         if (quorumHumanYes_ == 0) revert ZeroQuorum();
+        _requireGovernanceAmongHumans();
         quorumHumanYes = quorumHumanYes_;
         emit QuorumHumanYesUpdated(quorumHumanYes_);
     }
@@ -520,8 +526,8 @@ contract GovernanceModule {
         emit LowTierSelectorUpdated(selector, allowed);
     }
 
-    /// @dev For a change that takes away the time other humans have to veto: the root
-    ///      makes it directly only while no second human is seated.
+    /// @dev For a change that takes away the time other humans have to veto, or that sets
+    ///      the human quorum: the root makes it directly only while no second human is seated.
     function _requireGovernanceAmongHumans() private view {
         if (msg.sender != address(this) && humanSeatCount > 1) revert NotGovernance(msg.sender);
     }
@@ -599,10 +605,11 @@ contract GovernanceModule {
         emit ProposalCreated(proposalId, msg.sender, tier, target, actionHash);
     }
 
-    /// @dev The quorum snapshotted for a new proposal. The root sets `quorumHumanYes`
-    ///      directly, so a quorum that needed its own yes to replace it would let a
-    ///      compromised key refuse its replacement. A root that is the only human keeps
-    ///      the full quorum, which its own weight can meet.
+    /// @dev The quorum snapshotted for a new proposal. The cap exists because a quorum
+    ///      raised by governance, or by the root while it was solo, could otherwise require
+    ///      the outgoing root's own yes to replace it, which would let a compromised key
+    ///      refuse its replacement. So a rotation is capped at the other humans' weight. A
+    ///      root that is the only human keeps the full quorum, which its own weight can meet.
     ///
     ///      Only this module's `rotateRoot` is capped: it alone moves the root's seat
     ///      here, and `rooted` carries every governed contract along with it. A call to
