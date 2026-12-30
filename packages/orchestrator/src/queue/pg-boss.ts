@@ -98,12 +98,16 @@ export class PgBossQueue implements QueueProvider {
 
   async scheduleEpoch(cron: string): Promise<void> {
     if (!this.boss || !this.ready) throw new Error("PgBossQueue not started");
-    // Set again, so it is no longer cleared. The mark goes first: a failure
-    // after it leaves a schedule the boot will clear, never a silent one.
-    await clearEpochClearedMark(sharedDb(), DEFAULT_ORG_ID);
     // pg-boss keys schedules by queue name, so this upserts the single "epoch"
     // schedule — the same call serves boot wiring and runtime reschedules.
+    // A cron pg-boss rejects throws here, and the mark stays: the schedule is
+    // still cleared, so a boot does not re-arm the default.
     await this.boss.schedule("epoch", cron, {});
+    // Set again, so it is no longer cleared. This runs only once the schedule
+    // is in place. If this delete fails after the schedule was set, the next
+    // boot finds the mark and removes the schedule: the clear wins, never a
+    // silent default.
+    await clearEpochClearedMark(sharedDb(), DEFAULT_ORG_ID);
     this.epochSchedule = cron;
   }
 

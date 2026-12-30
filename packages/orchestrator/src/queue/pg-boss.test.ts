@@ -32,6 +32,46 @@ describe("PgBossQueue", () => {
 
   // This test rewrites the epoch schedule and its clear mark, so it runs only
   // in a schema of its own (DATABASE_SCHEMA), never beside a live orchestrator.
+  it("leaves a cleared schedule cleared when a new cadence is rejected", async (t) => {
+    if (!getDatabaseUrl() || !getDatabaseSchema()) {
+      t.skip("DATABASE_URL and DATABASE_SCHEMA (a schema of its own) not set");
+      return;
+    }
+
+    const q = new PgBossQueue();
+    await q.start();
+    try {
+      await q.scheduleEpoch("0 0 * * 0");
+      await q.unscheduleEpoch();
+      assert.equal(await q.isEpochCleared(), true);
+
+      // pg-boss refuses an impossible cron, so the set fails after the route has checked the shape.
+      await assert.rejects(q.scheduleEpoch("99 99 * * *"));
+      assert.equal(await q.isEpochCleared(), true, "a failed set does not undo the clear");
+      assert.equal(await q.getScheduledEpochCron(), null);
+    } finally {
+      await q.stop();
+    }
+
+    // The restart after the failed set still arms nothing.
+    const restarted = new PgBossQueue();
+    await restarted.start();
+    try {
+      const cron = bootEpochCron({
+        cleared: await restarted.isEpochCleared(),
+        persisted: await restarted.getScheduledEpochCron(),
+        envDefault: "*/5 * * * *",
+      });
+      assert.equal(cron, null, "boot does not re-arm the default after the failed set");
+    } finally {
+      const tidy = restarted;
+      await tidy.unscheduleEpoch();
+      await clearEpochClearedMark(sharedDb(), DEFAULT_ORG_ID);
+      await tidy.stop();
+      await closeSharedDb();
+    }
+  });
+
   it("keeps a cleared schedule cleared across a restart", async (t) => {
     if (!getDatabaseUrl() || !getDatabaseSchema()) {
       t.skip("DATABASE_URL and DATABASE_SCHEMA (a schema of its own) not set");
