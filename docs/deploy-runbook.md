@@ -273,7 +273,6 @@ tab lists each function.
    `SessionRegistry.issuer` and `EpochStreamer.operator` are `NEW`,
    `EscalationRouter.policyOf(NEW)` is `ROOT_STACK`, and `policyOf(OLD)` is zero.
 
-**The deployment check (section 3) and a hand-over:** on Base mainnet, run it after step 4 and
-**before** step 5. It reads the root policy stack from the deploy-time root's address, so it
-reports `FAIL` once that is cleared. On a testnet it expects the root to be the deployer, so it
-fails on the root lines after step 2.
+**The deployment check (section 3) and a hand-over:** on Base mainnet, run it after step 6. It reads
+the root's policy stack from the current root, and asserts that the old root's stack is zero. On a
+testnet it expects the root to be the deployer, so it fails on the root lines after step 2.
