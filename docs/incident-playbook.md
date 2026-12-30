@@ -79,8 +79,9 @@ the root a multisig (Safe) so that one leaked key is not enough.
 Settings made while solo carry over when a second human joins. Before the `admitHuman` proposal
 runs, restore them: a `lowTierDelay` of 0 leaves no time to veto a low-tier hire, and a 1-hour
 `votingPeriod` with a 0 `highTierTimelock` gives the new human little time to vote or veto. Set
-them back to the values you want while still solo. Once the second human is seated, shortening
-them or changing the voting period needs a proposal. Lengthening `lowTierDelay` stays direct.
+them back to the values you want while still solo. Once the second human is seated, any change to
+the voting period or the timelock needs a proposal, and so does shortening `lowTierDelay`. Only
+lengthening `lowTierDelay` stays direct.
 
 The root cannot hold its seat by raising `quorumHumanYes`: a `GovernanceModule.rotateRoot` proposal
 never asks for more yes weight than the humans other than the root hold. With several of them, a

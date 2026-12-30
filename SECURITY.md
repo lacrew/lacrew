@@ -124,8 +124,8 @@ Three exposures are real and deliberately not papered over:
 3. **Settings made while solo carry over.** A solo root can set a zero
    `lowTierDelay` (no time to veto a low-tier hire) and a 1-hour voting period
    with no timelock. Both stay when a second human is seated. Restore them
-   before the `admitHuman` proposal runs; afterwards, shortening them or changing
-   the voting period needs a proposal.
+   before the `admitHuman` proposal runs. Afterwards, any change to the voting
+   period or timelock needs a proposal, and so does shortening `lowTierDelay`.
 
 Revoking the root's seat also revokes its parameter admin and its veto, so
 governance can demote a root to an ordinary former member — but only while
