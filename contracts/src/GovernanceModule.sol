@@ -42,9 +42,10 @@ interface IRootRotatable {
 ///      "root" is a seat that can change hands, not a permanent key.
 ///
 ///      Once a second Human seat exists, the root alone can no longer change the voting
-///      period or timelock, shorten the low-tier delay, or allow-list a low-tier
-///      selector: each decides how long the other humans have to veto, so each takes
-///      governance. A solo human sets them directly.
+///      period or timelock, shorten the low-tier delay, allow-list a low-tier selector,
+///      or set `quorumHumanYes`: the first three decide how long the other humans have to
+///      veto, and the quorum decides how much human yes a High-tier proposal needs, so each
+///      takes governance. A solo human sets them directly.
 ///
 ///      **Root rotation.** The root key itself is replaceable: `rotateRoot` moves it, its
 ///      seat, and — in the same transaction — the root of every contract that names one
@@ -470,8 +471,9 @@ contract GovernanceModule {
     }
 
     /// @notice Update the human-seat yes quorum (high tier final say). Governance only
-    ///         once a second human is seated, in both directions: the root can neither
-    ///         lower it to carry a High-tier proposal alone nor raise it to stall the org.
+    ///         once a second human is seated, in both directions. The root can still
+    ///         propose a change: its own yes carries it when its weight meets the current
+    ///         quorum, unless another human vetoes it or votes it down.
     function setQuorumHumanYes(uint256 quorumHumanYes_) external onlyRootOrGovernance {
         if (quorumHumanYes_ == 0) revert ZeroQuorum();
         _requireGovernanceAmongHumans();
@@ -602,9 +604,10 @@ contract GovernanceModule {
         emit ProposalCreated(proposalId, msg.sender, tier, target, actionHash);
     }
 
-    /// @dev The quorum snapshotted for a new proposal. The root sets `quorumHumanYes`
-    ///      directly, so a quorum that needed its own yes to replace it would let a
-    ///      compromised key refuse its replacement. A root that is the only human keeps
+    /// @dev The quorum snapshotted for a new proposal. Only a solo root sets
+    ///      `quorumHumanYes` directly. A quorum that needed the outgoing root's own yes to
+    ///      be replaced would let a compromised key refuse its replacement, so a rotation
+    ///      is capped at the other humans' weight. A root that is the only human keeps
     ///      the full quorum, which its own weight can meet.
     ///
     ///      Only this module's `rotateRoot` is capped: it alone moves the root's seat
