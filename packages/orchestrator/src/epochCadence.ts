@@ -95,6 +95,21 @@ export class InvalidEpochCronError extends Error {
 const iso = (seconds: number): string => new Date(seconds * 1000).toISOString();
 const secondsOf = (isoTime: string): number => Math.floor(Date.parse(isoTime) / 1000);
 
+/**
+ * The cron a booting orchestrator runs its epoch job on, or null for none.
+ * A cleared schedule stays off across restarts; otherwise a schedule kept by
+ * the durable queue wins over the environment, and the operator default is the
+ * last resort.
+ */
+export function bootEpochCron(state: {
+  cleared: boolean;
+  persisted: string | null;
+  envDefault: string | undefined;
+}): string | null {
+  if (state.cleared) return null;
+  return state.persisted ?? state.envDefault ?? DEFAULT_EPOCH_CRON;
+}
+
 export function normalizeCron(expr: string): string {
   return expr.trim().replace(/\s+/g, " ");
 }

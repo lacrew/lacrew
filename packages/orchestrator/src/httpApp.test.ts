@@ -13,7 +13,11 @@ import { createConnectorModes } from "./connectorPolicy.js";
 import { createConnectorAsks } from "./connectorAsks.js";
 import { scopeOfThread } from "./conversation.js";
 
-function buildApp(authToken?: string, connectors?: ConnectorRegistry) {
+function buildApp(
+  authToken?: string,
+  connectors?: ConnectorRegistry,
+  queue: InMemoryQueue = new InMemoryQueue(),
+) {
   const runtime = new CrewRuntime({ client: createLacrewClient({ useMock: true }) });
   const model = new MemoryModelProvider();
   const flows = createFlowsSurface({ runtime, model });
@@ -31,7 +35,7 @@ function buildApp(authToken?: string, connectors?: ConnectorRegistry) {
   });
   return createOrchestratorApp({
     runtime,
-    queue: new InMemoryQueue(),
+    queue,
     model,
     flows,
     connectors,
@@ -1094,6 +1098,36 @@ describe("POST /epoch/schedule", () => {
     });
     assert.equal(res.status, 400);
     assert.equal(((await res.json()) as { error: string }).error, "invalid_cron");
+  });
+
+  it("clears the schedule on a single-org orchestrator when cron is null", async () => {
+    const queue = new InMemoryQueue();
+    await queue.start();
+    const app = buildApp(undefined, undefined, queue);
+    const post = (cron: string | null) =>
+      app.request("/epoch/schedule", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ cron }),
+      });
+    const epoch = async () =>
+      (await (await app.request("/epoch")).json()) as { schedule: string | null };
+
+    assert.equal((await post("0 0 * * 0")).status, 200);
+    // Read back from the queue before clearing, so a null afterwards means the job stopped.
+    assert.equal((await epoch()).schedule, "0 0 * * 0");
+
+    const res = await post(null);
+    assert.equal(res.status, 200);
+    assert.equal(((await res.json()) as { schedule: string | null }).schedule, null);
+    assert.equal((await epoch()).schedule, null, "GET /epoch reads the stopped queue");
+    assert.equal(queue.status().epochSchedule, null);
+    assert.equal(await queue.isEpochCleared(), true);
+
+    // Setting a cadence again is not a clear any more.
+    assert.equal((await post("0 0 * * 0")).status, 200);
+    assert.equal(await queue.isEpochCleared(), false);
+    await queue.stop();
   });
 
   it("rejects a cron with the wrong field count", async () => {

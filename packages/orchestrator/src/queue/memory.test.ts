@@ -125,6 +125,42 @@ describe("InMemoryQueue", () => {
     }
   });
 
+  it("remembers a clear until the schedule is set again", async () => {
+    const q = new InMemoryQueue();
+    await q.start({ onEpoch: async () => {} });
+    assert.equal(await q.isEpochCleared(), false, "never set is not cleared");
+    await q.unscheduleEpoch();
+    assert.equal(await q.isEpochCleared(), true);
+    await q.scheduleEpoch("0 0 * * 0");
+    assert.equal(await q.isEpochCleared(), false);
+    await q.stop();
+  });
+
+  it("stops firing epochs after unscheduleEpoch()", async () => {
+    const prev = process.env.EPOCH_INTERVAL_MS;
+    process.env.EPOCH_INTERVAL_MS = "20";
+    let epochs = 0;
+    const q = new InMemoryQueue();
+    try {
+      await q.start({
+        onEpoch: async () => {
+          epochs += 1;
+        },
+      });
+      await q.scheduleEpoch("0 * * * *");
+      await waitForCount(() => epochs, 1, "epoch ticks");
+      await q.unscheduleEpoch();
+      assert.equal(q.status().epochSchedule, null);
+      const frozen = epochs;
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(epochs, frozen, "no epoch fires after the schedule is cleared");
+    } finally {
+      await q.stop();
+      if (prev === undefined) delete process.env.EPOCH_INTERVAL_MS;
+      else process.env.EPOCH_INTERVAL_MS = prev;
+    }
+  });
+
   it("stops sweeping after stop()", async () => {
     const prev = process.env.FLOW_CRON_POLL_MS;
     process.env.FLOW_CRON_POLL_MS = "20";
