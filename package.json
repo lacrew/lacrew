@@ -14,6 +14,8 @@
     "quickstart:check": "node scripts/quickstart-check.mjs",
     "rehearse:fork": "node scripts/fork-rehearsal.mjs",
     "check:deployment": "node scripts/check-deployment.mjs",
+    "watch:deployment": "node scripts/watch-deployment.mjs",
+    "test:watch-deployment": "node --test scripts/watch-deployment.test.mjs",
     "rehearse:migration": "node scripts/rehearse-migration.mjs",
     "smoke": "node scripts/smoke-test.mjs",
     "rehearse:incident": "node scripts/rehearse-incident.mjs",
