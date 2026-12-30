@@ -19,9 +19,11 @@ import {SessionRegistry} from "../src/SessionRegistry.sol";
 import {MarketplacePayments} from "../src/MarketplacePayments.sol";
 import {IOrgRegistry} from "../src/interfaces/IOrgRegistry.sol";
 import {IPolicyModule} from "../src/interfaces/IPolicyModule.sol";
+import {DeployConfig} from "./DeployConfig.sol";
 
 /// @notice Deploys a reference org stack for Anvil / Base Sepolia scaffolding.
 /// @dev Deployer key must equal HUMAN_ROOT (default) so bootstrap addNode succeeds.
+///      Deploys mock tokens, so it runs only on the chains `DeployConfig` lists for mocks.
 ///      On Anvil (31337), manager is Anvil account #1 so MANAGER_PRIVATE_KEY can sign resolve.
 contract DeployMockOrg is Script {
     uint256 internal constant USDC = 1e6;
@@ -75,6 +77,7 @@ contract DeployMockOrg is Script {
     }
 
     function run() external {
+        DeployConfig.requireMockAllowed(block.chainid);
         address humanRoot = vm.envOr("HUMAN_ROOT", msg.sender);
         uint256 fundAmount = vm.envOr("TREASURY_FUND_USDC", uint256(100_000 * USDC));
         address worker = address(uint160(uint256(keccak256("lacrew.worker"))));
