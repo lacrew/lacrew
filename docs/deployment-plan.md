@@ -191,7 +191,94 @@ Click-paths, and when to run the §5 step 5 check: [runbook](./deploy-runbook.md
   `contracts/foundry.toml`. The same workflow then runs `pnpm rehearse:incident`
   (`scripts/rehearse-incident.mjs`), the incident playbook on an Ethereum Sepolia fork.
   `pnpm rehearse:migration` (`scripts/rehearse-migration.mjs`) covers the v1→v1.1 migration on a
-  Base Sepolia fork, run by hand. Still manual: the Base mainnet fork with real USDC.
+  Base Sepolia fork, run by hand. `pnpm rehearse:base` (`scripts/rehearse-base.mjs`) runs the
+  release deploy on a Base mainnet fork with canonical USDC, run by hand. Neither the migration
+  nor the Base rehearsal is in CI. What each one asserts and found is logged below.
+
+#### Stage 0 rehearsal log
+
+No rehearsal was run for this log. Each entry comes from the merged PRs' descriptions and from the
+scripts and their headers, read at this commit. Nothing here is a fresh run.
+
+- **Release deploy, testnet forks** (`pnpm rehearse:fork [-- sepolia | base-sepolia]`; no PR is
+  named for it in the sources read; in CI through the `Fork rehearsal` workflow).
+  - _Asserts:_ the fork reports the expected chain id; `DeployOrg` and `DeployProtocol` run with
+    `--broadcast` from a fresh key on the fork; `check-deployment.mjs` passes on the record; the
+    smoke test passes on the same record. The smoke test runs only if the check passed.
+  - _Found:_ nothing recorded in the PRs read. Env: `SEPOLIA_FORK_URL`, `BASE_SEPOLIA_FORK_URL`.
+  - _Open:_ the default Sepolia RPC (`publicnode`) failed its TLS handshake from one developer's
+    machine (#694); `SEPOLIA_FORK_URL=https://sepolia.drpc.org` was used there.
+- **Incident playbook** (`pnpm rehearse:incident [-- base-sepolia]`, Ethereum Sepolia fork by
+  default; in CI as its own step of `Fork rehearsal` since #701). Scenario source:
+  `scripts/rehearse-incident.mjs` (on `main`).
+  - _Asserts:_ contain and recover (pause, revoke the session key, zero payroll grants, deactivate
+    a node, revoke allowances, withdraw, unpause, veto and timelock and expiry paths); a second
+    human rotates a compromised root and removes what the old key still holds. Each blocked action
+    is checked for its custom error (`eth_call`) and as a mined transaction that fails.
+  - _Found (#694, its review, and the fixes merged from it):_
+    - `OrgRegistry.setActive` is governor-only after `DeployOrg`, so deactivating a node is a
+      High-tier proposal; revoking the session is the immediate cut-off.
+    - Payroll grants survive an unpause unless zeroed.
+    - Proposals need an explicit `vote`; a unanimous human yes skips the timelock. An expired
+      `execute` does not revert.
+    - `rotateRoot` leaves the old key's sessions valid and keeps it as `EpochStreamer` operator.
+      Rotation needs a second human seated first.
+    - A pause does not stop over-cap intents being queued or a `Treasury.withdraw` proposal
+      executing.
+    - A root acting alone could shorten the timing to a one-hour veto window or give an unseated
+      `newRoot` an agent seat so the rotation reverts. Fixed by #699: once a second human is seated,
+      `setTiming`, a shorter `lowTierDelay` and allowing a low-tier selector are governance-only,
+      and rotation turns an agent seat on `newRoot` into the human seat it moves.
+    - A root could raise the human quorum so that a rotation could not pass. Fixed by #697: a
+      `rotateRoot` proposal's human quorum is capped at the other humans' weight. Fixed by #706:
+      once a second human is seated, `setQuorumHumanYes` takes a proposal, and a solo root can
+      still set it directly (`contracts/src/GovernanceModule.sol:480`; the rehearsal asserts the
+      root is blocked, `scripts/rehearse-incident.mjs:568-575`).
+  - _Known, still present:_
+    - A session issuer the old key named survives rotation; the rehearsal asserts it
+      (`scripts/rehearse-incident.mjs:745-748`). The playbook's clean-up step calls
+      `setIssuer(newRoot)` ([incident playbook](./incident-playbook.md#compromised-root)).
+    - Until another human has voted yes, the outgoing root can veto its own `rotateRoot` proposal.
+      `GovernanceModule.veto` blocks it only after that (`contracts/src/GovernanceModule.sol:697`).
+      Send the proposal and the other human's yes together.
+  - _Playbook:_ [`incident-playbook.md`](./incident-playbook.md) on `main` already covers the
+    findings above, including revoking the old root's sessions
+    ([Compromised root](./incident-playbook.md#compromised-root)). PR #694 is still open and
+    conflicting; I did not diff its playbook changes against `main`, so anything it adds beyond the
+    rehearsal is not listed here.
+- **v1 to v1.1 migration** (`pnpm rehearse:migration`, Base Sepolia fork, env
+  `MIGRATION_FORK_URL`, `MIGRATION_PORT`; #692, merged). Not in CI.
+  - _Asserts:_ the v1 treasury is empty after the move; v1.1 holds exactly the same amount. With v1
+    paused, v1 refuses a worker's payment, the pending intent, a direct spend and the next payroll
+    run (`EmptySchedule`). With the pause lifted, the first three revert with
+    `InsufficientAllowance`, and a new `streamAllowance` from v1 governance reverts with
+    `InsufficientTreasury`. The rehearsal fails when a copy withdraws one unit short.
+  - _Found:_ the contracts can move the whole balance with no contract change. Allowances must be
+    revoked first, since `withdraw` moves only the unreserved balance. `withdraw` takes a fixed
+    amount and deposits stay open, so a deposit between propose and execute stays behind and needs
+    another proposal; depositors must be told the new address. With one human, proposals execute
+    at once; with more seats, expect the voting period and timelock.
+  - _Open:_ not in CI. Both stacks are built from the checked-out contracts; there is no v1.1
+    bytecode yet.
+- **Base mainnet fork, real USDC** (`pnpm rehearse:base`, env `BASE_FORK_URL`,
+  `REHEARSAL_PORT`; #702, merged, replacing #693). Not in CI.
+  - _Asserts:_ `DeployOrg`, `DeployProtocol` and `DeployMockOrg` refuse to deploy a mock on 8453,
+    and `DeployOrg` refuses a non-canonical asset; `DeployOrg` and `DeployProtocol` run with
+    `--broadcast` from a fresh key; the root and the payroll operator move to a throwaway address;
+    the treasury is funded with 100,000 canonical USDC; the §5 step 5 post-conditions and each
+    contract's runtime bytecode against the build of that run. `checkDeployment` runs twice: once
+    after `rotateRoot`, `setOperator` and the new root's stack are bound, but before the old root's
+    policy stack is cleared (only that clearing may fail there), and once after the hand-over is
+    complete (every check must pass).
+  - _Found:_ `DeployMockOrg` had no chain guard and deployed `MockUSDC` on the Base fork; it now
+    calls `DeployConfig.requireMockAllowed` (one test added). `rotateRoot` alone leaves the deployer
+    as `EpochStreamer.operator` and leaves the root's policy stack bound to the old address; the
+    script calls `setOperator` and `setNodePolicy` (see [runbook](./deploy-runbook.md) §8). The
+    check read the old root's stack on mainnet, which broke after the hand-over; #703 (merged) reads
+    it from `OrgRegistry.root` and asserts the old stack is zero.
+  - _Open:_ the stand-ins for the Safes are EOAs, so real Safe contracts are unverified here; no
+    explorer bytecode verification; not in CI; `check-deployment` has not been run against a live
+    Base chain (by design, #703).
 
 ### Stage 1: Ethereum Sepolia (F0.8)
 
@@ -247,11 +334,11 @@ Click-paths, and when to run the §5 step 5 check: [runbook](./deploy-runbook.md
 - [ ] Audit report published; every High/Medium resolved or accepted in writing
 - [ ] Deployed tag equals the audited commit (+ auditor-reviewed fixes only)
 - [ ] Bug bounty live
-- [x] Production script refuses mocks on chain 8453; asset is canonical USDC
+- [x] Production script refuses mocks on chain 8453; asset is canonical USDC (`pnpm rehearse:base`, #702)
 - [x] Policy `admin` drops to zero on governor bind; the deployer holds no role after deploy
 - [ ] Ethereum Sepolia and Base Sepolia both deployed from the same tag, smoke flow green, soak clean
-- [ ] Fork rehearsal of a version migration moved the full treasury
-- [ ] Incident playbook written and rehearsed on testnet
+- [ ] Fork rehearsal of a version migration moved the full treasury (fork only, `pnpm rehearse:migration`, #692; not in CI)
+- [ ] Incident playbook written and rehearsed on testnet (fork only so far, `pnpm rehearse:incident`; the live rehearsal is stage 2)
 - [ ] Deployer is a hardware wallet. Protocol roles are Safes with ≥2 hardware signers.
 - [ ] Post-deploy assertion script and bytecode-match check ready to run
 - [ ] `lacrew.xyz/protocol` ready to show addresses, verification links and the audit
