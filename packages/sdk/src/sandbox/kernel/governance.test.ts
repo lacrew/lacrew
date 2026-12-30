@@ -211,6 +211,16 @@ describe("kernel GovernanceModule: parameters", () => {
     assert.equal(sim.world.governance.unanimityFastPath, false);
   });
 
+  it("with a second human seated, only governance moves the human quorum", () => {
+    const sim = module();
+    admitSecondHuman(sim);
+    sim.reverts("NotGovernance", ROOT, (ctx) => governance.setQuorumHumanYes(ctx, 2n));
+    sim.reverts("NotGovernance", ROOT, (ctx) => governance.setQuorumHumanYes(ctx, 1n));
+    assert.equal(sim.world.governance.quorumHumanYes, 1n);
+    sim.send(sim.world.addresses.governanceModule, (ctx) => governance.setQuorumHumanYes(ctx, 2n));
+    assert.equal(sim.world.governance.quorumHumanYes, 2n);
+  });
+
   it("bounds the voting period and the timelock", () => {
     const sim = module();
     const bad = (period: bigint, timelock: bigint) =>

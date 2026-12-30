@@ -210,7 +210,7 @@ export const rootRotationScenarios: Scenario[] = [
   governed("a raised human quorum cannot keep the outgoing root in place", (b) => {
     b.pass({ to: "@registry", fn: "addNode", args: ["human2", KIND.human, "root"] }, HIGH);
     b.pass({ to: "@gov", fn: "admitHuman", args: ["human2", 2n] }, HIGH);
-    b.call("root", "@gov", "setQuorumHumanYes", [100n]);
+    b.pass({ to: "@gov", fn: "setQuorumHumanYes", args: [100n] }, HIGH, ["root", "human2"]);
 
     // Any other High-tier proposal asks for every human; the rotation only for the others.
     const other = b.propose("human2", HIGH, { to: "@gov", fn: "setQuorumHumanYes", args: [1n] });

@@ -565,13 +565,29 @@ async function compromisedRoot(chain) {
 
   step("What a root can do if it moves first");
   let snapshot = await must("evm_snapshot", []);
-  await send(oldRoot, org.gov, "setQuorumHumanYes(uint256)", MAX_UINT);
+  await blocked(
+    "with a second human seated, the root cannot raise the human quorum alone",
+    oldRoot,
+    "NotGovernance(address)",
+    org.gov,
+    "setQuorumHumanYes(uint256)",
+    MAX_UINT,
+  );
+  await govern(org, [partner, oldRoot], org.gov, "setQuorumHumanYes(uint256)", MAX_UINT);
+  await blocked(
+    "and once the humans have raised it, the root cannot lower it alone either",
+    oldRoot,
+    "NotGovernance(address)",
+    org.gov,
+    "setQuorumHumanYes(uint256)",
+    1,
+  );
   const stuck = await propose(org, partner, rotationTo(newRoot));
   await waitOut(org);
   await execute(org, partner, stuck, "rotateRoot");
   check(
     same(read(org.gov, "humanRoot()(address)"), newRoot),
-    "with the human quorum raised first, the partner alone still rotates the root",
+    "with the human quorum raised by the humans, the partner alone still rotates the root",
   );
   await must("evm_revert", [snapshot]);
 
