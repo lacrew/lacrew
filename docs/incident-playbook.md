@@ -148,7 +148,8 @@ parameters and agent seats. A multisig root is the defence against these:
     key passes, but the new root faces the same quorum and stalls too. Rotating to the lost human
     would make it the sole human, who then acts alone.
   - **One of three equal-weight humans is lost:** the root and the partner rotate the root to the
-    lost human, which needs both yes (4 of 6, the others' weight). The partner then rotates the
+    lost human, which needs both yes (4 of 6, the others' weight). In general the yes votes, the
+    current root's own included, must reach all human weight other than the root's. The partner then rotates the
     root from that human to a fresh key, held to its own weight. The two reachable humans lower the
     quorum. The lost human never acts. The first step stalls if the lost human weighs more than the
     root, since the root and the partner cannot match the others' weight.
