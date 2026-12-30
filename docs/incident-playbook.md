@@ -76,14 +76,15 @@ This needs a second human who is seated **before** the incident. With the root a
 human, whoever holds its key is the whole electorate and nothing onchain recovers the org. Make
 the root a multisig (Safe) so that one leaked key is not enough.
 
-The root cannot hold its seat by raising `quorumHumanYes`: a `GovernanceModule.rotateRoot`
-proposal never asks for more yes weight than the humans other than the root hold. With several of
-them, a raised quorum can require all of them. Nor can it hold it with an agent seat on
+The root cannot hold its seat by raising `quorumHumanYes`, and with a second human seated it
+cannot change the quorum at all. A `GovernanceModule.rotateRoot` proposal never asks for more yes
+weight than the humans other than the root hold. With several of them, a raised quorum can require
+all of them. Nor can it hold it with an agent seat on
 `newRoot`: the rotation turns that seat into the human one it moves.
 
-With a second human seated, the root alone cannot call `setTiming`, shorten `lowTierDelay` or
-allow-list a low-tier selector. Those take a governance proposal, so the other humans keep their
-time to veto.
+With a second human seated, the root alone cannot call `setTiming`, shorten `lowTierDelay`,
+allow-list a low-tier selector or set `quorumHumanYes`. Those take a governance proposal, so the
+other humans keep their time to veto and their say over the quorum.
 
 The other humans' combined yes weight must also **exceed** the root's weight. The outgoing root
 can still vote no on its own rotation, and a High-tier proposal passes only with more human yes
@@ -117,17 +118,19 @@ created with.
      `EscalationRouter.setNodePolicy(newRoot, policyOf(oldRoot))`, then
      `setNodePolicy(oldRoot, address(0))`.
    - **Anything the old key changed while it could:** agent voting seats, governance quorums
-     (a raised `quorumHumanYes` still applies to every other proposal, so the new root resets it
-     with `setQuorumHumanYes` before step 4), timing, the low-tier delay and selectors (with two
-     or more humans left, changing the timing, shortening the delay or allowing a selector takes
-     a proposal), `SessionRegistry.maxIssuerTtl` and `SessionRegistry.escalationRouter`.
+     (a raised `quorumHumanYes` still applies to every other proposal, so reset it before step 4.
+     With two or more humans left that takes a proposal, like the timing, the low-tier delay and
+     selectors), `SessionRegistry.maxIssuerTtl` and `SessionRegistry.escalationRouter`.
 4. Recover the funds with steps 2 to 5 above.
 
 **Known limits:** until it loses its seat, the root keeps its direct admin over governance
 parameters and agent seats. A multisig root is the defence against these:
 
-- Lowering a `quorumHumanYes` the org had raised above 1 lets the root's own yes carry a
-  High-tier proposal again. The veto window still applies, so watch `QuorumHumanYesUpdated`.
+- With two or more humans seated, `quorumHumanYes` moves only by proposal, so the root cannot
+  lower it to let its own yes carry a High-tier proposal. If the humans raise it to all of their
+  weight and one of them cannot be reached, a lowering proposal stalls. A rotation alone does not
+  free the org, because the new root faces the same quorum. A rotation that leaves one human
+  seated does, since a sole human sets the quorum directly, and it demotes the others.
 - The root alone can propose hiring a fresh `newRoot` as an agent node on the low tier, after
   which `OrgRegistry` refuses it as a root (`InvalidRoot`). Veto that hire within
   `lowTierDelay` (1 day by default), or name a seated human.

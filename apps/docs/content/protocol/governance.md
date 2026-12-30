@@ -36,6 +36,8 @@ The outgoing root cannot veto its own replacement. On a `rotateRoot` proposal na
 
 The outgoing root cannot keep its seat by raising `quorumHumanYes`. A High-tier proposal calling `GovernanceModule.rotateRoot` to name a different root records a human quorum of at most the weight of the Human seats **other than the root**. An org whose only Human is the root keeps the full quorum. A proposal calling `rotateRoot` on a single governed contract leaves the root's governance seat in place and keeps the configured quorum.
 
+With a second human seated, `setQuorumHumanYes` is governance only, in both directions. The root cannot lower it to let its own yes carry a High-tier proposal past the veto window, and cannot raise it to stall the org. The cost of the raise: when the humans raise it to all of their weight and one of them cannot be reached, a lowering proposal stalls. A rotation does not free the org by itself, since the new root faces the same quorum. Rotating down to a single human does, because a sole human sets the quorum directly.
+
 This has a cost. In a two-human org whose quorum needs both, the other human can replace the root alone: once they vote yes the root's `veto` is ignored, so the rotation passes unless the root votes **no** with at least equal weight before the voting period ends. The lower quorum applies whoever votes, so the root can also move itself to another address alone, unless the other human vetoes.
 
 ## Execution
@@ -77,19 +79,19 @@ In the tree, extra humans are `HumanRoot` nodes parented to the org's single roo
 
 ## Configuration
 
-All parameters are onchain. Everything above the seat rows is adjustable by the root directly (while it holds a human seat) or via a High-tier proposal targeting the module; the human roster is governance-only. Once a second human is seated, `setTiming`, a shorter `lowTierDelay` and allow-listing a low-tier selector take a proposal too, so the root cannot cut the others' time to veto on its own:
+All parameters are onchain. Everything above the seat rows is adjustable by the root directly (while it holds a human seat) or via a High-tier proposal targeting the module; the human roster is governance-only. Once a second human is seated, `setTiming`, a shorter `lowTierDelay`, allow-listing a low-tier selector and `setQuorumHumanYes` take a proposal too, so the root cannot cut the others' time to veto, or move the human quorum, on its own:
 
-| Parameter                                 | Default                                                                   | Setter                                         |
-| ----------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------- |
-| `quorumYes` (low tier, all seats)         | 2                                                                         | `setQuorumYes`                                 |
-| `quorumHumanYes` (high tier, human seats) | 1 (lower for a [root replacement](#replacing-the-root))                   | `setQuorumHumanYes`                            |
-| `votingPeriod`                            | 3 days (bounds 1h–30d)                                                    | `setTiming`                                    |
-| `highTierTimelock`                        | 1 day (bounds 0–30d)                                                      | `setTiming`                                    |
-| `unanimityFastPath`                       | on                                                                        | `setUnanimityFastPath`                         |
-| `lowTierDelay`                            | 1 day (bounds 0–30d)                                                      | `setLowTierDelay`                              |
-| `lowTierSelector` (low-tier allow-list)   | `addNode` (never `setGovernor`, `setPendingGovernor` or `acceptGovernor`) | `setLowTierSelector`                           |
-| Agent seat weight                         | manager: 1 agent (deploy script)                                          | `setVotingPower`                               |
-| Human seat weight / roster                | root: 2 human (constructor `rootPower_`)                                  | `admitHuman` / `removeHuman` (governance only) |
+| Parameter                                 | Default                                                                   | Setter                                                         |
+| ----------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `quorumYes` (low tier, all seats)         | 2                                                                         | `setQuorumYes`                                                 |
+| `quorumHumanYes` (high tier, human seats) | 1 (lower for a [root replacement](#replacing-the-root))                   | `setQuorumHumanYes` (a proposal once a second human is seated) |
+| `votingPeriod`                            | 3 days (bounds 1h–30d)                                                    | `setTiming`                                                    |
+| `highTierTimelock`                        | 1 day (bounds 0–30d)                                                      | `setTiming`                                                    |
+| `unanimityFastPath`                       | on                                                                        | `setUnanimityFastPath`                                         |
+| `lowTierDelay`                            | 1 day (bounds 0–30d)                                                      | `setLowTierDelay`                                              |
+| `lowTierSelector` (low-tier allow-list)   | `addNode` (never `setGovernor`, `setPendingGovernor` or `acceptGovernor`) | `setLowTierSelector`                                           |
+| Agent seat weight                         | manager: 1 agent (deploy script)                                          | `setVotingPower`                                               |
+| Human seat weight / roster                | root: 2 human (constructor `rootPower_`)                                  | `admitHuman` / `removeHuman` (governance only)                 |
 
 ## Current scaffolding gaps
 

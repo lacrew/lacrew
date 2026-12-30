@@ -400,10 +400,13 @@ root's seat revokes its parameter admin and its veto with it. "Root" is a seat
 that can change hands, not a permanent key.
 
 Once a second human is seated, the root alone can no longer call `setTiming`,
-shorten `lowTierDelay` or allow-list a low-tier selector (`NotGovernance`).
-Each decides how long the other humans have to veto, so each runs as an executed
-proposal. A solo human sets them directly, and open proposals keep the deadline
-and `eta` they were created with.
+shorten `lowTierDelay`, allow-list a low-tier selector or set `quorumHumanYes`
+(`NotGovernance`). The first three decide how long the other humans have to
+veto, and the human quorum decides how much human yes a High-tier proposal
+needs, so a root that could lower it alone would carry its own withdrawal past
+the veto window, and one that could raise it alone could stall the org. Each
+runs as an executed proposal. A solo human sets them directly, and open
+proposals keep the deadline, `eta` and quorum they were created with.
 
 **Observer seats are not modelled.** A seat with power 0 is a revoked seat —
 `setVotingPower` coerces role `None` at zero weight, and `vote()` reverts
