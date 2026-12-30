@@ -26,7 +26,6 @@ contract GovernanceModuleTest is Test {
         vm.startPrank(root);
         gov.setVotingPower(agent, 1, GovernanceModule.SeatRole.Agent);
         gov.setQuorumYes(2);
-        gov.setQuorumHumanYes(1);
         vm.stopPrank();
     }
 

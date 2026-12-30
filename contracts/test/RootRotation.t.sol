@@ -114,6 +114,11 @@ contract RootRotationTest is SessionWiring {
         _pass(address(gov), abi.encodeCall(GovernanceModule.rotateRoot, (newRoot, _rooted())), voters);
     }
 
+    /// With a second human seated the human quorum moves only by governance.
+    function _raiseQuorum(uint256 quorum) internal {
+        _pass(address(gov), abi.encodeCall(GovernanceModule.setQuorumHumanYes, (quorum)), _voters(root));
+    }
+
     // ——— full rotation to a fresh key ———
 
     function test_rotationToFreshKeyMovesEveryRoot() public {
@@ -313,8 +318,7 @@ contract RootRotationTest is SessionWiring {
 
     function test_quorumRaisedBeforeTheRotationDoesNotBlockIt() public {
         _seatPartner();
-        vm.prank(root);
-        gov.setQuorumHumanYes(type(uint256).max);
+        _raiseQuorum(type(uint256).max);
 
         uint256 id = _proposeRotation(partner);
         assertEq(_quorumOf(id), 2); // the partner's weight, not the root's 2 on top
@@ -327,10 +331,24 @@ contract RootRotationTest is SessionWiring {
     function test_quorumRaisedAfterTheRotationIsProposedDoesNotMoveIt() public {
         _seatPartner();
         uint256 id = _proposeRotation(partner);
-        vm.prank(root);
-        gov.setQuorumHumanYes(type(uint256).max);
+        uint256 quorum = _quorumOf(id);
+        vm.prank(partner);
+        gov.vote(id, true);
 
-        _voteAndWait(id, partner);
+        // The raise is proposed in the same block, so it shares the rotation's eta.
+        vm.prank(root);
+        uint256 raise = gov.propose(
+            GovernanceModule.Tier.High,
+            address(gov),
+            abi.encodeCall(GovernanceModule.setQuorumHumanYes, (type(uint256).max))
+        );
+        vm.prank(root);
+        gov.vote(raise, true);
+        vm.warp(block.timestamp + gov.votingPeriod() + gov.highTierTimelock() + 1);
+        gov.execute(raise);
+        assertEq(gov.quorumHumanYes(), type(uint256).max);
+
+        assertEq(_quorumOf(id), quorum);
         gov.execute(id);
         assertEq(gov.humanRoot(), fresh);
     }
@@ -339,8 +357,7 @@ contract RootRotationTest is SessionWiring {
         _seatPartner();
         address second = makeAddr("second");
         _pass(address(gov), abi.encodeCall(GovernanceModule.admitHuman, (second, 2)), _voters(root, partner));
-        vm.prank(root);
-        gov.setQuorumHumanYes(type(uint256).max);
+        _raiseQuorum(type(uint256).max);
 
         uint256 id = _proposeRotation(partner);
         assertEq(_quorumOf(id), 4); // both humans other than the root
@@ -363,8 +380,7 @@ contract RootRotationTest is SessionWiring {
 
     function test_otherProposalsKeepTheRaisedQuorum() public {
         _seatPartner();
-        vm.prank(root);
-        gov.setQuorumHumanYes(type(uint256).max);
+        _raiseQuorum(type(uint256).max);
         vm.prank(partner);
         uint256 id =
             gov.propose(GovernanceModule.Tier.High, address(gov), abi.encodeCall(GovernanceModule.removeHuman, (root)));
@@ -382,8 +398,7 @@ contract RootRotationTest is SessionWiring {
 
     function _raisedQuorumRotation(uint256 partnerWeight) internal returns (uint256 id) {
         _pass(address(gov), abi.encodeCall(GovernanceModule.admitHuman, (partner, partnerWeight)), _voters(root));
-        vm.prank(root);
-        gov.setQuorumHumanYes(type(uint256).max);
+        _raiseQuorum(type(uint256).max);
         id = _proposeRotation(partner);
         assertEq(_quorumOf(id), partnerWeight);
         vm.prank(partner);
@@ -431,8 +446,7 @@ contract RootRotationTest is SessionWiring {
     /// other human's defence is the veto.
     function test_rootAloneMeetsTheCappedQuorumUnlessVetoed() public {
         _seatPartner();
-        vm.prank(root);
-        gov.setQuorumHumanYes(type(uint256).max);
+        _raiseQuorum(type(uint256).max);
         uint256 id = _proposeRotation(root);
         vm.prank(root);
         gov.vote(id, true);
@@ -453,8 +467,7 @@ contract RootRotationTest is SessionWiring {
     /// the configured quorum.
     function test_singleContractRotationKeepsTheRaisedQuorum() public {
         _seatPartner();
-        vm.prank(root);
-        gov.setQuorumHumanYes(type(uint256).max);
+        _raiseQuorum(type(uint256).max);
 
         address[2] memory targets = [address(registry), address(sessions)];
         for (uint256 i = 0; i < targets.length; i++) {

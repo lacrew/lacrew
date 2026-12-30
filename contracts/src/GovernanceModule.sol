@@ -469,9 +469,12 @@ contract GovernanceModule {
         emit QuorumYesUpdated(quorumYes_);
     }
 
-    /// @notice Update the human-seat yes quorum (high tier final say).
+    /// @notice Update the human-seat yes quorum (high tier final say). Governance only
+    ///         once a second human is seated, in both directions: the root can neither
+    ///         lower it to carry a High-tier proposal alone nor raise it to stall the org.
     function setQuorumHumanYes(uint256 quorumHumanYes_) external onlyRootOrGovernance {
         if (quorumHumanYes_ == 0) revert ZeroQuorum();
+        _requireGovernanceAmongHumans();
         quorumHumanYes = quorumHumanYes_;
         emit QuorumHumanYesUpdated(quorumHumanYes_);
     }
@@ -520,8 +523,8 @@ contract GovernanceModule {
         emit LowTierSelectorUpdated(selector, allowed);
     }
 
-    /// @dev For a change that takes away the time other humans have to veto: the root
-    ///      makes it directly only while no second human is seated.
+    /// @dev For a change that takes away the time other humans have to veto, or that sets
+    ///      the human quorum: the root makes it directly only while no second human is seated.
     function _requireGovernanceAmongHumans() private view {
         if (msg.sender != address(this) && humanSeatCount > 1) revert NotGovernance(msg.sender);
     }
