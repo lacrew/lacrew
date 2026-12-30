@@ -9,7 +9,10 @@
  * DeployProtocol with --broadcast from a freshly generated key, moves the root and
  * the payroll operator off that key, funds the treasury with USDC, and then reads
  * the chain back with `cast` for the §5 step 5 assertions, including that every
- * deployed contract runs the bytecode just built.
+ * deployed contract runs the bytecode just built. The record is written the way the
+ * release writes it, and checkDeployment runs once before the old root's policy stack
+ * is cleared (where only that clearing may fail) and once after the hand-over (where
+ * every check must pass).
  *
  * Nothing is sent to a real chain: every transaction goes to an Anvil this script
  * started on 127.0.0.1, and the fork URL is only ever read from. No real key is
@@ -24,6 +27,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkDeployment } from "./check-deployment.mjs";
 
 const contracts = join(dirname(fileURLToPath(import.meta.url)), "..", "contracts");
 
@@ -254,6 +258,20 @@ async function rehearse() {
   );
   const deployed = [...orgContracts, ...protocolContracts];
   const at = Object.fromEntries(deployed.map((c) => [c.name, c.address]));
+  // The record the release publishes, built from the receipts in this run's temp dir.
+  const recorded = spawnSync(
+    process.execPath,
+    [
+      join(dirname(fileURLToPath(import.meta.url)), "write-deployment-record.mjs"),
+      String(BASE),
+      "--broadcast",
+      foundryEnv.FOUNDRY_BROADCAST,
+      "--out",
+      join(work, "record.json"),
+    ],
+    { encoding: "utf8" },
+  );
+  if (recorded.status !== 0) throw new Error(`write-deployment-record: ${recorded.stderr}`);
   const gov = at.GovernanceModule;
   const router = at.EscalationRouter;
   const rootStack = call(router, "policyOf(address)(address)", d);
@@ -278,12 +296,31 @@ async function rehearse() {
   );
   // `rotateRoot` reaches neither the payroll operator nor the router's per-node policies.
   send(deployer, at.EpochStreamer, "setOperator(address)", root);
-  for (const [node, policy] of [
-    [root, rootStack],
-    [d, ZERO],
-  ]) {
+  const setNodePolicy = (node, policy) =>
     govern(rootSafe, router, cast(["calldata", "setNodePolicy(address,address)", node, policy]));
-  }
+  setNodePolicy(root, rootStack);
+
+  // The release check (runbook §8) runs on the chain at each step. Before the old root's
+  // stack is cleared, the only failure is that clearing.
+  const deployCheck = (label) => {
+    console.log(`\n${label}`);
+    return checkDeployment({
+      record: JSON.parse(readFileSync(join(work, "record.json"), "utf8")),
+      chainId: BASE,
+      rpcUrl: RPC,
+      expected: { governor: marketplaceSafe.address, feeRecipient: feeSafe.address },
+      out: foundryEnv.FOUNDRY_OUT,
+    });
+  };
+  const beforeClearing = deployCheck("Deployment check before the old root's stack is cleared");
+  check(
+    beforeClearing.length === 1 && beforeClearing[0] === "the old root's policy stack is cleared",
+    "the deployment check fails only on the old root's uncleared stack",
+  );
+
+  setNodePolicy(d, ZERO);
+  const afterHandover = deployCheck("Deployment check after the hand-over");
+  check(afterHandover.length === 0, "the deployment check passes after the hand-over");
 
   console.log("\nFund the treasury with USDC");
   // Only the fork lets us act as Circle's master minter; the deposit itself is the real path.
