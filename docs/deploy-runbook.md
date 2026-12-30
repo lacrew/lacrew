@@ -128,8 +128,8 @@ the asset must be canonical USDC, no mock may have been created, and the deploye
 at all, so the check passes there only after the root has been rotated to its Safe.
 
 The fork rehearsals run the same check: `pnpm rehearse:fork` on both testnet forks, and
-`pnpm rehearse:base` on the Base mainnet fork, where it runs before and after the hand-over
-(plan §6, stage 0).
+`pnpm rehearse:base` on the Base mainnet fork, where it runs before the old root's policy stack is
+cleared and again after the hand-over is complete (plan §6, stage 0).
 
 To repeat it later from a terminal, first save the addresses file **outside the checkout**. The
 commit named in that file is the deployed source, and the file is committed only afterwards, so at
@@ -281,19 +281,23 @@ testnet it expects the root to be the deployer, so it fails on the root lines af
 
 ### Hand-over traps the rehearsals found
 
-Found by `pnpm rehearse:base` (#702) and the governance fixes its review produced. Each item
-names its source; none is re-verified against a live chain.
+Found by `pnpm rehearse:base` (#702) and by the incident rehearsal and its review (#694, #697,
+#699, #706). None is re-verified against a live chain.
 
-- **Set timing before a second human is seated.** Once more than one human is seated, `setTiming`
-  (in either direction), a shorter `lowTierDelay`, and allowing a low-tier selector are
-  governance-only (#699). A solo root can still set them; after the hand-over it needs a proposal.
+- **Set timing before a second human is seated.** Once a second human is seated, `setTiming` (in
+  either direction), a shorter `lowTierDelay` and allowing a low-tier selector need a proposal
+  (#699). The §8 hand-over does not change this: `rotateRoot` moves the single human seat to the
+  Safe, so the seat count stays at one and the new root can still call `setTiming` directly. Only
+  seating a second human brings the proposal requirement.
 - **A rotation's quorum is capped, and the root can still veto it.** A `rotateRoot` proposal's
-  human quorum is capped at the weight of the non-root humans (#697). The root can veto until
-  another human has voted yes, and proposing is not voting, so send the proposal and that yes
-  together (a multisig batch or a private mempool). With three or more humans and a raised quorum,
-  the rotation needs every non-root human to vote yes, so one unreachable human stalls it.
-- **`setQuorumHumanYes` is still open.** The root alone can raise it, and #699 leaves gating it for
-  review. A raised quorum applies to every High-tier proposal until a new root resets it.
-- **Old root's sessions stay valid.** `rotateRoot` does not revoke sessions the old root issued;
-  the incident playbook (in open #694) covers revoking them. Check `SessionRegistry.issuer` in
-  step 6.
+  human quorum is capped at the weight of the non-root humans (#697). Until another human has voted
+  yes, the outgoing root can veto the rotation. Proposing is not voting, so send the proposal and
+  that yes together (a multisig batch or a private mempool). With three or more humans and a raised
+  quorum, the rotation needs every non-root human to vote yes, so one unreachable human stalls it.
+- **`setQuorumHumanYes` takes a proposal once a second human is seated.** A solo root can set it
+  directly (#706). A raised quorum applies to every other High-tier proposal until it is reset, and
+  with two or more humans the reset takes a proposal, not the new root alone.
+- **Old root's sessions stay valid.** `rotateRoot` does not revoke the sessions the old root
+  issued, and the session issuer it named survives. Revoke them as the
+  [incident playbook's Compromised root section](./incident-playbook.md#compromised-root)
+  describes, and check `SessionRegistry.issuer` in step 6.
