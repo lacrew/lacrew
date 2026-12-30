@@ -35,9 +35,10 @@ interface IRootRotatable {
 ///      removed would leave agent seats as the only electorate, which is the one outcome
 ///      the tier split exists to prevent.
 ///
-///      The root address keeps its direct admin over the non-seat parameters (quorums,
-///      timing, agent seats) only while it holds a funded Human seat — or while nobody
-///      does, the bootstrap of an org deployed with `rootPower_ = 0`. Governance that
+///      The root address keeps its direct admin over the low-tier quorum and agent seats,
+///      and over the other parameters while no second human is seated, only while it holds
+///      a funded Human seat — or while nobody does, the bootstrap of an org deployed with
+///      `rootPower_ = 0`. Governance that
 ///      revokes the root's seat revokes its veto and its parameter admin with it, so
 ///      "root" is a seat that can change hands, not a permanent key.
 ///
@@ -604,11 +605,11 @@ contract GovernanceModule {
         emit ProposalCreated(proposalId, msg.sender, tier, target, actionHash);
     }
 
-    /// @dev The quorum snapshotted for a new proposal. Only a solo root sets
-    ///      `quorumHumanYes` directly. A quorum that needed the outgoing root's own yes to
-    ///      be replaced would let a compromised key refuse its replacement, so a rotation
-    ///      is capped at the other humans' weight. A root that is the only human keeps
-    ///      the full quorum, which its own weight can meet.
+    /// @dev The quorum snapshotted for a new proposal. The cap exists because a quorum
+    ///      raised by governance, or by the root while it was solo, could otherwise require
+    ///      the outgoing root's own yes to replace it, which would let a compromised key
+    ///      refuse its replacement. So a rotation is capped at the other humans' weight. A
+    ///      root that is the only human keeps the full quorum, which its own weight can meet.
     ///
     ///      Only this module's `rotateRoot` is capped: it alone moves the root's seat
     ///      here, and `rooted` carries every governed contract along with it. A call to
