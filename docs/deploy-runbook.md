@@ -127,7 +127,9 @@ default, the `MarketplacePayments` governor and fee recipient). On Base mainnet 
 the asset must be canonical USDC, no mock may have been created, and the deployer must hold no role
 at all, so the check passes there only after the root has been rotated to its Safe.
 
-The rehearsal runs the same check on both forks.
+The fork rehearsals run the same check: `pnpm rehearse:fork` on both testnet forks, and
+`pnpm rehearse:base` on the Base mainnet fork, where it runs before and after the hand-over
+(plan §6, stage 0).
 
 To repeat it later from a terminal, first save the addresses file **outside the checkout**. The
 commit named in that file is the deployed source, and the file is committed only afterwards, so at
@@ -276,3 +278,22 @@ tab lists each function.
 **The deployment check (section 3) and a hand-over:** on Base mainnet, run it after step 6. It reads
 the root's policy stack from the current root, and asserts that the old root's stack is zero. On a
 testnet it expects the root to be the deployer, so it fails on the root lines after step 2.
+
+### Hand-over traps the rehearsals found
+
+Found by `pnpm rehearse:base` (#702) and the governance fixes its review produced. Each item
+names its source; none is re-verified against a live chain.
+
+- **Set timing before a second human is seated.** Once more than one human is seated, `setTiming`
+  (in either direction), a shorter `lowTierDelay`, and allowing a low-tier selector are
+  governance-only (#699). A solo root can still set them; after the hand-over it needs a proposal.
+- **A rotation's quorum is capped, and the root can still veto it.** A `rotateRoot` proposal's
+  human quorum is capped at the weight of the non-root humans (#697). The root can veto until
+  another human has voted yes, and proposing is not voting, so send the proposal and that yes
+  together (a multisig batch or a private mempool). With three or more humans and a raised quorum,
+  the rotation needs every non-root human to vote yes, so one unreachable human stalls it.
+- **`setQuorumHumanYes` is still open.** The root alone can raise it, and #699 leaves gating it for
+  review. A raised quorum applies to every High-tier proposal until a new root resets it.
+- **Old root's sessions stay valid.** `rotateRoot` does not revoke sessions the old root issued;
+  the incident playbook (in open #694) covers revoking them. Check `SessionRegistry.issuer` in
+  step 6.
