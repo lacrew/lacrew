@@ -223,4 +223,57 @@ longer than that.
 Testnet keys are cheap but still keys. When you are done with a release, smoke test included, delete
 `DEPLOYER_PRIVATE_KEY` (**Settings** → **Secrets and variables** → **Actions** → trash icon) and
 create a fresh one for the next. The deployer is the human root of the reference org it deployed,
-so rotate the root to a Safe with the High-tier `rotateRoot` proposal if the org is to outlive the key.
+so if the org is to outlive the key, hand the root over (section 8) **before** you delete it.
+
+## 8. Hand the root to a Safe
+
+Needed on Base mainnet, where the deployer must end with no role (plan §4), and for a testnet org
+that is to outlive the deploy key. `rotateRoot` moves the root, its voting seat, the
+`OrgRegistry` and `SessionRegistry` roots, and a session issuer that was never set separately. It
+does **not** move two things, which steps 3 to 5 do:
+
+- `EpochStreamer.operator`, which stays on the old root and can still set grants
+- the root's policy stack, which `EscalationRouter` binds to the old address
+
+On a testnet, finish the smoke test (section 5) first: it needs the deployer to be the root. The
+steps below assume the deployer is the only human seat, as after a fresh deploy, so each proposal
+executes at once. With other human seats, each one waits for the votes or the timelock.
+
+Below, `OLD` is the deployer, `NEW` the Safe, and the contract addresses are those in
+`contracts/deployments/<chainId>.json`. A proposal takes the call as hex `data`; `cast calldata`
+(Foundry) builds it locally and sends nothing. Send `OLD`'s transactions from its wallet and
+`NEW`'s from the Safe (**Transaction Builder**); the explorer's **Contract** → **Write contract**
+tab lists each function.
+
+1. Read `EscalationRouter.policyOf(OLD)` (**Read contract** tab) and note it as `ROOT_STACK`.
+2. **Rotate**, from `OLD`. Read `GovernanceModule.nextProposalId` for `ID`, then on
+   `GovernanceModule` call `propose(1, <GovernanceModule>, data)` (`1` is High tier),
+   `vote(ID, true)` and `execute(ID)`, with `data` from:
+
+   ```sh
+   cast calldata "rotateRoot(address,address[])" NEW "[<OrgRegistry>,<SessionRegistry>]"
+   ```
+
+3. **Payroll**, from `OLD`: call `EpochStreamer.setOperator(NEW)`.
+4. **Bind the stack**, from `NEW`: propose, vote and execute as in step 2, with
+   `propose(1, <EscalationRouter>, data)` and `data` from the command below. Until it executes,
+   `NEW` is judged by the router's default stack.
+
+   ```sh
+   cast calldata "setNodePolicy(address,address)" NEW ROOT_STACK
+   ```
+
+5. **Clear the old root**, from `NEW`, the same way:
+
+   ```sh
+   cast calldata "setNodePolicy(address,address)" OLD 0x0000000000000000000000000000000000000000
+   ```
+
+6. Read back: `OrgRegistry.root`, `GovernanceModule.humanRoot`, `SessionRegistry.humanRoot`,
+   `SessionRegistry.issuer` and `EpochStreamer.operator` are `NEW`,
+   `EscalationRouter.policyOf(NEW)` is `ROOT_STACK`, and `policyOf(OLD)` is zero.
+
+**The deployment check (section 3) and a hand-over:** on Base mainnet, run it after step 4 and
+**before** step 5. It reads the root policy stack from the deploy-time root's address, so it
+reports `FAIL` once that is cleared. On a testnet it expects the root to be the deployer, so it
+fails on the root lines after step 2.
