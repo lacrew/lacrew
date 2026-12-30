@@ -35,12 +35,13 @@ interface IRootRotatable {
 ///      removed would leave agent seats as the only electorate, which is the one outcome
 ///      the tier split exists to prevent.
 ///
-///      The root address keeps its direct admin over the low-tier quorum and agent seats,
-///      and over the other parameters while no second human is seated, only while it holds
-///      a funded Human seat — or while nobody does, the bootstrap of an org deployed with
-///      `rootPower_ = 0`. Governance that
-///      revokes the root's seat revokes its veto and its parameter admin with it, so
-///      "root" is a seat that can change hands, not a permanent key.
+///      The root address keeps its direct admin over the low-tier quorum, agent seats,
+///      `unanimityFastPath`, lengthening `lowTierDelay` and removing a low-tier selector,
+///      while it holds a funded Human seat — or while nobody does, the bootstrap of an org
+///      deployed with `rootPower_ = 0`. The voting period, timelock, shortening `lowTierDelay`,
+///      allow-listing a selector and `quorumHumanYes` are direct only while no second Human
+///      seat exists (see below). Governance that revokes the root's seat revokes its veto and its
+///      parameter admin with it, so "root" is a seat that can change hands, not a permanent key.
 ///
 ///      Once a second Human seat exists, the root alone can no longer change the voting
 ///      period or timelock, shorten the low-tier delay, allow-list a low-tier selector,

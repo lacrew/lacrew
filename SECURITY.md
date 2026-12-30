@@ -106,7 +106,7 @@ custodial**: a compromised A cannot rewrite who governs the org, because B
 remains seated and can veto. The last human seat cannot be removed at all, by
 anyone, so an org can never be left with agents as its only electorate.
 
-Two exposures are real and deliberately not papered over:
+Three exposures are real and deliberately not papered over:
 
 1. **The wallet is still single-holder.** The session-issuer path and the org's
    Safe key off one root address in v1. A compromised A can therefore still move
@@ -121,6 +121,11 @@ Two exposures are real and deliberately not papered over:
    winning it. That is the intended failure mode — a frozen org is
    recoverable by agreement; a captured one is not — but it means "add a second
    human" is protection against a rogue partner, not a key-recovery mechanism.
+3. **Settings made while solo carry over.** A solo root can set a zero
+   `lowTierDelay` (no time to veto a low-tier hire) and a 1-hour voting period
+   with no timelock. Both stay when a second human is seated. Restore them
+   before the `admitHuman` proposal runs. Afterwards, any change to the voting
+   period or timelock needs a proposal, and so does shortening `lowTierDelay`.
 
 Revoking the root's seat also revokes its parameter admin and its veto, so
 governance can demote a root to an ordinary former member — but only while
