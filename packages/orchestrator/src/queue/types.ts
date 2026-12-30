@@ -41,6 +41,11 @@ export interface QueueProvider {
    */
   scheduleEpoch(cron: string): Promise<void>;
   /**
+   * Stop the recurring epoch job: nothing fires until `scheduleEpoch` runs
+   * again. Used when a single-org workspace clears its cadence.
+   */
+  unscheduleEpoch(): Promise<void>;
+  /**
    * The persisted epoch cron, if one is already scheduled. Durable providers
    * survive restarts, so boot can honor a runtime-set cadence instead of
    * clobbering it with the env default. Returns null when nothing is scheduled.

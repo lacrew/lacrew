@@ -1096,6 +1096,23 @@ describe("POST /epoch/schedule", () => {
     assert.equal(((await res.json()) as { error: string }).error, "invalid_cron");
   });
 
+  it("clears the schedule on a single-org orchestrator when cron is null", async () => {
+    const app = buildApp();
+    const set = await app.request("/epoch/schedule", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cron: "0 0 * * 0" }),
+    });
+    assert.equal(set.status, 200);
+    const res = await app.request("/epoch/schedule", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cron: null }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(((await res.json()) as { schedule: string | null }).schedule, null);
+  });
+
   it("rejects a cron with the wrong field count", async () => {
     const res = await buildApp().request("/epoch/schedule", {
       method: "POST",

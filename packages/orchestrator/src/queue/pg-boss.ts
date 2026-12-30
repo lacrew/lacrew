@@ -95,6 +95,12 @@ export class PgBossQueue implements QueueProvider {
     this.epochSchedule = cron;
   }
 
+  async unscheduleEpoch(): Promise<void> {
+    if (!this.boss || !this.ready) throw new Error("PgBossQueue not started");
+    await this.boss.unschedule("epoch");
+    this.epochSchedule = null;
+  }
+
   async getScheduledEpochCron(): Promise<string | null> {
     if (!this.boss || !this.ready) throw new Error("PgBossQueue not started");
     // Schedules live in Postgres, so a runtime-set cadence survives restart and

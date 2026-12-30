@@ -98,6 +98,14 @@ export class InMemoryQueue implements QueueProvider {
    * observable. Arbitrary crons (or intervals past setInterval's range) record
    * the schedule for status but don't tick here — HTTP POST /epoch still runs.
    */
+  async unscheduleEpoch(): Promise<void> {
+    if (this.epochTimer) {
+      clearInterval(this.epochTimer);
+      this.epochTimer = null;
+    }
+    this.epochSchedule = null;
+  }
+
   async scheduleEpoch(cron: string): Promise<void> {
     if (this.epochTimer) {
       clearInterval(this.epochTimer);

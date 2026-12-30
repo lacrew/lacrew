@@ -364,6 +364,7 @@ function orgQueue(queue: QueueProvider, orgId: string): QueueProvider {
     stop: () => Promise.reject(new Error("queue_is_shared")),
     enqueue: (name, data) => queue.enqueue(name, { ...data, orgId }),
     scheduleEpoch: () => Promise.reject(new Error("epoch_schedule_shared")),
+    unscheduleEpoch: () => Promise.reject(new Error("epoch_schedule_shared")),
     getScheduledEpochCron: () => queue.getScheduledEpochCron(),
     scheduleFlowCron: () => Promise.reject(new Error("queue_is_shared")),
     status: () => queue.status(),
