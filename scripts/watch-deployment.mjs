@@ -2,8 +2,8 @@
 /**
  * Watch a deployed chain for the changes that need a human to look at them, as
  * docs/deployment-plan.md asks before mainnet (stage 1 exit, stage 5): governor and
- * root changes on the org stack, governor and fee changes on MarketplacePayments, and
- * treasury outflows over a threshold.
+ * root changes on the org stack and its policy contracts, governor and fee changes on
+ * MarketplacePayments, and treasury outflows over a threshold.
  *
  *   RPC_URL=<url> node scripts/watch-deployment.mjs <chainId> --from-block <n>
  *       [--to-block <n|latest>] [--threshold <tokens>] [--record <file>]
@@ -13,7 +13,8 @@
  * Flags:
  *   --from-block  first block to scan (required). Scan from the block the deploy landed
  *                 in, or from the last block you already reviewed.
- *   --to-block    last block to scan, inclusive (default: latest).
+ *   --to-block    last block to scan, inclusive (default: latest). A block past the chain
+ *                 head is a usage error: blocks that do not exist yet were not scanned.
  *   --threshold   treasury outflows strictly above this many whole tokens are flagged
  *                 (default 0: every outflow is). The token's decimals are read from
  *                 Treasury.token(), so 1000 means 1000 USDC on a 6-decimal asset.
@@ -25,7 +26,8 @@
  * What it reports (each one is a line starting with FLAG):
  *   governor changed / pending governor set  GovernorUpdated, PendingGovernorUpdated on
  *                                            OrgRegistry, SessionRegistry, Treasury,
- *                                            EscalationRouter, EpochStreamer and MarketplacePayments
+ *                                            EscalationRouter, EpochStreamer, WhitelistPolicy,
+ *                                            SpendCapPolicy and MarketplacePayments
  *   root rotated / session issuer changed    RootRotated on OrgRegistry, SessionRegistry and
  *                                            GovernanceModule; IssuerUpdated on SessionRegistry
  *   marketplace fee changed / recipient      FeeUpdated, FeeRecipientUpdated on MarketplacePayments
@@ -42,7 +44,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -54,6 +56,8 @@ const WATCHED_KEYS = [
   "escalationRouter",
   "epochStreamer",
   "treasury",
+  "whitelistPolicy",
+  "spendCapPolicy",
   "marketplacePayments",
 ];
 const ORG_STACK = [
@@ -62,6 +66,8 @@ const ORG_STACK = [
   "treasury",
   "escalationRouter",
   "epochStreamer",
+  "whitelistPolicy",
+  "spendCapPolicy",
 ];
 
 /**
@@ -198,7 +204,7 @@ async function rpc(rpcUrl, method, params) {
       if (body.error) throw new Error(body.error.message);
       return body.result;
     } catch (e) {
-      last = e.message;
+      last = String(e.message).replaceAll(rpcUrl, "<rpc>");
       if (attempt < 4) await sleep(attempt * 2000);
     }
   }
@@ -237,7 +243,12 @@ function main(argv) {
     ? resolve(flags["--record"])
     : join(ROOT, "contracts", "deployments", `${chainId}.json`);
   if (!existsSync(file)) fail(`no deployment record at ${file}`);
-  const record = JSON.parse(readFileSync(file, "utf8"));
+  let record;
+  try {
+    record = JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    fail(`${file} is not a readable deployment record: ${e.message}`);
+  }
   if (record.chainId !== chainId) fail(`${file} is for chain ${record.chainId}, not ${chainId}`);
   for (const key of WATCHED_KEYS) {
     if (!record[key]) fail(`the record names no ${key}`);
@@ -271,6 +282,7 @@ async function run({ rpcUrl, chainId, record, watched, fromBlock, toArg, thresho
 
   const latest = BigInt(await rpc(rpcUrl, "eth_blockNumber", []));
   const toBlock = toArg === "latest" ? latest : BigInt(toArg);
+  if (toBlock > latest) fail(`--to-block ${toBlock} is past the chain head ${latest}`);
   if (fromBlock > toBlock) fail(`--from-block ${fromBlock} is after the last block ${toBlock}`);
 
   console.log(
@@ -323,4 +335,4 @@ function parseUnits(text, decimals) {
   return BigInt(whole + frac.padEnd(decimals, "0"));
 }
 
-main(process.argv.slice(2));
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main(process.argv.slice(2));

@@ -31,6 +31,8 @@ const ACCOUNT = {
   newGovernor: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
   feeRecipient: "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
   newRoot: "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+  sessionRoot: "0xa0Ee7A142d267C1f36714E4a8F75612F20a79720",
+  moduleRoot: "0xBcd4042DE499D14e55001CcbB24a551F3b954096",
   newIssuer: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
   payee: "0x976EA74026E726554dB657fA54763abd0C3a0aa9",
   node: "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955",
@@ -48,6 +50,8 @@ const RECORD_KEYS = {
   EscalationRouter: "escalationRouter",
   EpochStreamer: "epochStreamer",
   Treasury: "treasury",
+  WhitelistPolicy: "whitelistPolicy",
+  SpendCapPolicy: "spendCapPolicy",
   MarketplacePayments: "marketplacePayments",
   MockUSDC: "mockUSDC",
 };
@@ -217,6 +221,8 @@ describe("watch-deployment against a local Anvil", () => {
       "treasury",
       "escalationRouter",
       "epochStreamer",
+      "whitelistPolicy",
+      "spendCapPolicy",
     ]) {
       const target = record[key];
       const gov = governorOf(target);
@@ -227,9 +233,24 @@ describe("watch-deployment against a local Anvil", () => {
       expected.push([send(ACCOUNT.newGovernor, target, "acceptGovernor()"), "governor changed"]);
     }
 
-    // Root rotation on the org registry, issuer change on the session registry.
+    // Root rotation on each contract that emits RootRotated, and the issuer change.
     expected.push([
       send(ACCOUNT.newGovernor, record.orgRegistry, "rotateRoot(address)", ACCOUNT.newRoot),
+      "root rotated",
+    ]);
+    expected.push([
+      send(ACCOUNT.newGovernor, record.sessionRegistry, "rotateRoot(address)", ACCOUNT.sessionRoot),
+      "root rotated",
+    ]);
+    // GovernanceModule rotates through its own proposal path: it calls itself.
+    expected.push([
+      send(
+        record.governanceModule,
+        record.governanceModule,
+        "rotateRoot(address,address[])",
+        ACCOUNT.moduleRoot,
+        "[]",
+      ),
       "root rotated",
     ]);
     expected.push([
@@ -339,6 +360,26 @@ describe("watch-deployment against a local Anvil", () => {
     const { code, out } = watch(latest, ["--to-block", String(latest)]);
     assert.equal(code, 0, out);
     assert.match(out, /No findings/);
+  });
+
+  it("exits 2 for a block past the chain head, and does not report it clean", () => {
+    const latest = Number(cast("block-number"));
+    const { code, out } = watch(startBlock, ["--to-block", String(latest + 1000)]);
+    assert.equal(code, 2, out);
+    assert.doesNotMatch(out, /No findings/);
+  });
+
+  it("exits 2 for a malformed record", () => {
+    const bad = join(scratch, "bad.json");
+    writeFileSync(bad, "{ not json");
+    const r = spawnSync(
+      process.execPath,
+      [watcher, "31337", "--rpc-url", rpc, "--record", bad, "--from-block", "0"],
+      {
+        encoding: "utf8",
+      },
+    );
+    assert.equal(r.status, 2, r.stdout + r.stderr);
   });
 
   it("exits 2 on a usage error", () => {
