@@ -178,12 +178,25 @@ export function checkDeployment({ record, chainId, rpcUrl, expected = {} }) {
     MarketplacePayments: marketplace,
   } = at;
 
-  // Bytecode: every published address and every contract the deploy created.
+  // Roots. On mainnet the root is rotated off the deployer, so the chain names it.
+  let root = deployRoot;
+  if (mainnet)
+    check("OrgRegistry names a root", () => (root = call(registry, "root()(address)")) !== ZERO);
+
+  // The root's policy stack is read from the current root. On mainnet the hand-over clears the
+  // old root's stack (runbook §8, step 5), and the check asserts that it is zero.
   let rootStack;
-  check("the deploy-time root has its own policy stack", () => {
-    rootStack = call(router, "policyOf(address)(address)", deployRoot);
+  check("the root has its own policy stack", () => {
+    rootStack = call(router, "policyOf(address)(address)", root);
     return rootStack !== ZERO && rootStack !== stack;
   });
+  if (mainnet)
+    check("the old root's policy stack is cleared", () => {
+      if (root === deployRoot) return false;
+      return call(router, "policyOf(address)(address)", deployRoot) === ZERO;
+    });
+
+  // Bytecode: every published address and every contract the deploy created.
   const deployed = new Map(Object.entries(at).map(([name, address]) => [address, name]));
   for (const t of transactions) deployed.set(lc(t.address), t.contract);
   if (rootStack && rootStack !== ZERO) deployed.set(rootStack, "PolicyStack");
@@ -197,10 +210,6 @@ export function checkDeployment({ record, chainId, rpcUrl, expected = {} }) {
     });
   }
 
-  // Roots. On mainnet the root is rotated off the deployer, so the chain names it.
-  let root = deployRoot;
-  if (mainnet)
-    check("OrgRegistry names a root", () => (root = call(registry, "root()(address)")) !== ZERO);
   for (const [what, to, sig] of [
     ["OrgRegistry.root", registry, "root()(address)"],
     ["GovernanceModule.humanRoot", gov, "humanRoot()(address)"],
