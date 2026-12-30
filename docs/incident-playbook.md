@@ -76,11 +76,19 @@ This needs a second human who is seated **before** the incident. With the root a
 human, whoever holds its key is the whole electorate and nothing onchain recovers the org. Make
 the root a multisig (Safe) so that one leaked key is not enough.
 
-The root cannot hold its seat by raising `quorumHumanYes`, and with a second human seated it
-cannot change the quorum at all. A `GovernanceModule.rotateRoot` proposal never asks for more yes
-weight than the humans other than the root hold. With several of them, a raised quorum can require
-all of them. Nor can it hold it with an agent seat on
-`newRoot`: the rotation turns that seat into the human one it moves.
+The root cannot hold its seat by raising `quorumHumanYes`: a `GovernanceModule.rotateRoot` proposal
+never asks for more yes weight than the humans other than the root hold. With several of them, a
+raised quorum can require all of them. Nor can it hold its seat with an agent seat on `newRoot`:
+the rotation turns that seat into the human one it moves.
+
+With a second human seated, the root cannot set `quorumHumanYes` directly. It can still propose a
+change, and its own yes carries it when its weight meets the current quorum, unless another human
+vetoes it or votes it down. To stop the root carrying proposals alone, set the quorum above the
+root's weight. With two humans these two pieces of advice pull against each other: a quorum above
+the root's weight means the partner's yes is needed for every High-tier proposal, so a partner who
+cannot be reached stalls them. The exception is a rotation, which is held to the other humans'
+weight, so the root can still move its own seat alone when its weight is at least theirs (see
+Known limits).
 
 With a second human seated, the root alone cannot call `setTiming`, shorten `lowTierDelay`,
 allow-list a low-tier selector or set `quorumHumanYes`. Those take a governance proposal, so the
@@ -126,11 +134,29 @@ created with.
 **Known limits:** until it loses its seat, the root keeps its direct admin over governance
 parameters and agent seats. A multisig root is the defence against these:
 
-- With two or more humans seated, `quorumHumanYes` moves only by proposal, so the root cannot
-  lower it to let its own yes carry a High-tier proposal. If the humans raise it to all of their
-  weight and one of them cannot be reached, a lowering proposal stalls. A rotation alone does not
-  free the org, because the new root faces the same quorum. A rotation that leaves one human
-  seated does, since a sole human sets the quorum directly, and it demotes the others.
+- With two or more humans seated, `quorumHumanYes` moves only by proposal. The root can still
+  propose a change, and its own yes carries it when its weight meets the quorum, unless a human
+  vetoes it or votes it down. If the humans raise the quorum above one human's weight and that
+  human cannot be reached, nothing that needs its yes passes, so a lowering proposal stalls. Do not
+  raise the quorum above what the org can meet with one human missing. What recovers the org
+  depends on who is lost:
+  - **The root is lost:** a reachable human proposes `rotateRoot` to a fresh key. The rotation is
+    held to the other humans' weight, so with two humans the partner's yes carries it, and with
+    three the partner and the third human need both yes. The lost root loses its seat. Then the
+    humans seated lower the quorum.
+  - **A non-root human is lost, with two humans:** there is no exit. The root's rotation to a fresh
+    key passes, but the new root faces the same quorum and stalls too. Rotating to the lost human
+    would make it the sole human, who then acts alone.
+  - **One of three equal-weight humans is lost:** the root and the partner rotate the root to the
+    lost human, which needs both yes (4 of 6, the others' weight). The partner then rotates the
+    root from that human to a fresh key, held to its own weight. The two reachable humans lower the
+    quorum. The lost human never acts. The first step stalls if the lost human weighs more than the
+    root, since the root and the partner cannot match the others' weight.
+- Watch for `ProposalCreated` events whose `target` is the governance module. Read the proposal's
+  calldata from `proposals(proposalId)` (its `data` field) and decode it. A `setQuorumHumanYes` you
+  did not expect is the one to veto, and any funded human seat can veto before execute.
+  `QuorumHumanYesUpdated` is a signal too, but it fires only when `execute` runs, when the veto
+  window has already closed. By then the quorum has changed and it is too late to veto.
 - The root alone can propose hiring a fresh `newRoot` as an agent node on the low tier, after
   which `OrgRegistry` refuses it as a root (`InvalidRoot`). Veto that hire within
   `lowTierDelay` (1 day by default), or name a seated human.

@@ -403,9 +403,13 @@ Once a second human is seated, the root alone can no longer call `setTiming`,
 shorten `lowTierDelay`, allow-list a low-tier selector or set `quorumHumanYes`
 (`NotGovernance`). The first three decide how long the other humans have to
 veto, and the human quorum decides how much human yes a High-tier proposal
-needs, so a root that could lower it alone would carry its own withdrawal past
-the veto window, and one that could raise it alone could stall the org. Each
-runs as an executed proposal. A solo human sets them directly, and open
+needs. Each runs as an executed proposal. With a second human seated, the root
+cannot set `quorumHumanYes` directly. It can still propose a change, and its own
+yes carries it when its weight meets the current quorum, unless another human
+vetoes it or votes it down. To stop the root carrying proposals alone, set the
+quorum above the root's weight. With two humans that means the partner's yes is
+needed for every High-tier proposal other than a rotation, which the incident
+playbook's Known limits cover. A solo human sets them directly, and open
 proposals keep the deadline, `eta` and quorum they were created with.
 
 **Observer seats are not modelled.** A seat with power 0 is a revoked seat —
