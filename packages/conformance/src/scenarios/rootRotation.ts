@@ -260,4 +260,55 @@ export const rootRotationScenarios: Scenario[] = [
     b.veto("root", id, { events: ["ProposalVetoed"] });
     b.expect({ proposals: { [id]: { state: "vetoed" } } });
   }),
+
+  // The old root holds 2^255. Adding the new seat while the old one still counts would
+  // push the total past 2^256 - 1 and revert; freeing the old seat first keeps it at 2^255 + 1.
+  governed(
+    "with a second human seated, the old root's seat is freed before the new one is added",
+    (b) => {
+      b.pass({ to: "@gov", fn: "admitHuman", args: ["human2", 1n] }, HIGH);
+      const rotation = b.propose("human2", HIGH, {
+        to: "@gov",
+        fn: "rotateRoot",
+        args: ["stranger", []],
+      });
+      b.vote("root", rotation);
+      b.vote("human2", rotation);
+      b.execute("human2", rotation);
+      b.expect({
+        seats: {
+          root: { power: 0n, role: "none" },
+          human2: { power: 1n, role: "human" },
+          stranger: { power: 2n ** 255n, role: "human" },
+        },
+        governance: { humanSeatCount: 2n },
+      });
+    },
+    { rootPower: 2n ** 255n },
+  ),
+
+  // The sole human's seat can only go once its successor's exists: removing it first
+  // would leave no human seated and revert with LastHumanSeat.
+  governed(
+    "a sole human root hands its seat to its successor",
+    (b) => {
+      const rotation = b.propose("root", HIGH, {
+        to: "@gov",
+        fn: "rotateRoot",
+        args: ["human2", []],
+      });
+      b.vote("root", rotation);
+      b.execute("root", rotation);
+      b.expect({
+        seats: {
+          root: { power: 0n, role: "none" },
+          human2: { power: 2n, role: "human" },
+        },
+        governance: { humanSeatCount: 1n },
+      });
+      b.reverts("NotHumanRoot", "root", "@gov", "setQuorumYes", [3n]);
+      b.call("human2", "@gov", "setQuorumYes", [2n]);
+    },
+    { rootPower: 2n },
+  ),
 ];
