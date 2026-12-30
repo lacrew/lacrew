@@ -88,12 +88,12 @@ tracked as follow-ups in PRD F0.8 / F1.1 / F1.4.
        and verification fails silently if the settings drift.
        **Done:** `3d2c8f2` pins Foundry (CI `v1.9.0`), `evm_version`, and the lib tags in `script/install-libs.sh`; `script/build-record.sh` prints the toolchain record for each deployment.
 6. [x] **Decide the emergency story before the audit.** There's no root withdrawal.
-       Containing an incident means the root deactivates nodes (`OrgRegistry.setActive`),
-       revokes session keys (`SessionRegistry`), and zeroes grants. Recovering funds means the root
-       streaming allowance to itself and spending it through the router. Either write that down and
-       rehearse it on testnet (stage 2), or add an explicit root-only exit and have it audited. Don't
+       Containing an incident means pausing, revoking session keys (`SessionRegistry`), zeroing
+       grants, and deactivating nodes (`OrgRegistry.setActive`). `setActive` is governor-only, so
+       the root can't call it directly: it takes a High-tier proposal. Either write down how funds
+       are recovered and rehearse it, or add an explicit root-only exit and have it audited. Don't
        decide this after mainnet.
-       **Done:** decision and steps in [incident-playbook.md](./incident-playbook.md) (`7c60010`); code is the pause `05e4849` and High-tier `withdraw` `bfe5750`. Live rehearsal stays in stages 0 and 2.
+       **Done:** decision and steps in [incident-playbook.md](./incident-playbook.md) (`7c60010`); code is the pause `05e4849` and High-tier `withdraw` `bfe5750`, which gives the org a proposal-gated exit. The fork rehearsal is automated (stage 0); the live one stays in stage 2.
 
 ## 4. Keys and roles
 
@@ -175,8 +175,10 @@ loop, but runs the same script with the same assertions.
   (`scripts/check-deployment.mjs`) on each fork, and, if that passes, the §5 step 7 smoke test
   (`scripts/smoke-test.mjs`). The
   `Fork rehearsal` workflow runs it on changes to `contracts/src`, `contracts/script` and
-  `contracts/foundry.toml`. Still manual: the Base mainnet fork with real USDC, the incident
-  playbook and the v1→v1.1 migration.
+  `contracts/foundry.toml`. The same workflow then runs `pnpm rehearse:incident`
+  (`scripts/rehearse-incident.mjs`), the incident playbook on an Ethereum Sepolia fork.
+  `pnpm rehearse:migration` (`scripts/rehearse-migration.mjs`) covers the v1→v1.1 migration on a
+  Base Sepolia fork, run by hand. Still manual: the Base mainnet fork with real USDC.
 
 ### Stage 1: Ethereum Sepolia (F0.8)
 
@@ -190,7 +192,8 @@ loop, but runs the same script with the same assertions.
 ### Stage 2: Base Sepolia (F1.4 second-chain dry run)
 
 - **Do:** the same tag, the same script, no code change, only config. Rehearse the incident
-  playbook live: deactivate a node, revoke a session, recover funds through the root.
+  playbook live: revoke a session, deactivate a node with a High-tier proposal, and recover funds
+  with a High-tier `Treasury.withdraw` proposal.
 - **Exit:** smoke flow green on the second chain with zero diffs to contract or script code.
 
 ### Stage 3: Freeze and audit (F1.2)
