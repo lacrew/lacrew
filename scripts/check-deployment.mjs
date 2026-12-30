@@ -105,8 +105,8 @@ function comparable(hex, immutables) {
   return metadata > code.length ? code : code.subarray(0, code.length - metadata);
 }
 
-function artifact(name) {
-  const file = join(contracts, "out", `${name}.sol`, `${name}.json`);
+function artifact(name, out) {
+  const file = join(out, `${name}.sol`, `${name}.json`);
   if (!existsSync(file)) throw new Error(`missing ${file}; run \`forge build\` in contracts/`);
   const { deployedBytecode } = JSON.parse(readFileSync(file, "utf8"));
   const immutables = Object.values(deployedBytecode.immutableReferences ?? {}).flat();
@@ -115,9 +115,16 @@ function artifact(name) {
 
 /**
  * Run every assertion against `record` on the chain behind `rpcUrl`, printing one
- * line each. Returns the descriptions of the ones that failed.
+ * line each. Bytecode is compared with the artifacts in `out` (default contracts/out).
+ * Returns the descriptions of the ones that failed.
  */
-export function checkDeployment({ record, chainId, rpcUrl, expected = {} }) {
+export function checkDeployment({
+  record,
+  chainId,
+  rpcUrl,
+  expected = {},
+  out = join(contracts, "out"),
+}) {
   const { read, refuses } = client(rpcUrl);
   const mainnet = chainId === MAINNET;
   const failures = [];
@@ -202,7 +209,7 @@ export function checkDeployment({ record, chainId, rpcUrl, expected = {} }) {
   if (rootStack && rootStack !== ZERO) deployed.set(rootStack, "PolicyStack");
   for (const [address, name] of deployed) {
     check(`${name} ${address} runs the bytecode in out/`, () => {
-      const { object, immutables } = artifact(name);
+      const { object, immutables } = artifact(name, out);
       const onchain = read(["code", address]);
       return (
         onchain.length > 2 && comparable(onchain, immutables).equals(comparable(object, immutables))

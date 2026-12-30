@@ -4,15 +4,17 @@
  * DeployOrg and DeployProtocol into contracts/deployments/<chainId>.json.
  *
  *   node scripts/write-deployment-record.mjs <chainId> [--build-record <file>] [--out <file>]
+ *                                            [--broadcast <dir>]
  *
- * Reads contracts/broadcast/{DeployOrg,DeployProtocol}.s.sol/<chainId>/run-latest.json.
+ * Reads <dir>/{DeployOrg,DeployProtocol}.s.sol/<chainId>/run-latest.json, where <dir>
+ * defaults to contracts/broadcast.
  * The file holds public data only: addresses, tx hashes, block numbers, the git commit
  * and the toolchain record. The keys of `ChainAddresses` (packages/core/src/types.ts)
  * come first so `sync-abis` can read the same file.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const contracts = join(dirname(fileURLToPath(import.meta.url)), "..", "contracts");
@@ -21,15 +23,18 @@ const [chainArg, ...rest] = process.argv.slice(2);
 const chainId = Number(chainArg);
 if (!Number.isInteger(chainId) || chainId <= 0) {
   console.error(
-    "usage: write-deployment-record.mjs <chainId> [--build-record <file>] [--out <file>]",
+    "usage: write-deployment-record.mjs <chainId> [--build-record <file>] [--out <file>] [--broadcast <dir>]",
   );
   process.exit(2);
 }
 const recordFlag = rest.indexOf("--build-record");
 const build = recordFlag >= 0 ? JSON.parse(readFileSync(rest[recordFlag + 1], "utf8")) : undefined;
+const broadcastFlag = rest.indexOf("--broadcast");
+const broadcast =
+  broadcastFlag >= 0 ? resolve(rest[broadcastFlag + 1]) : join(contracts, "broadcast");
 
 function receipt(script) {
-  const file = join(contracts, "broadcast", `${script}.s.sol`, String(chainId), "run-latest.json");
+  const file = join(broadcast, `${script}.s.sol`, String(chainId), "run-latest.json");
   if (!existsSync(file)) throw new Error(`missing broadcast receipt ${file}`);
   return JSON.parse(readFileSync(file, "utf8"));
 }
