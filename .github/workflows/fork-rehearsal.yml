@@ -1,11 +1,18 @@
 name: Fork rehearsal
 
-# Stage 0 of docs/deployment-plan.md: the real DeployOrg and DeployProtocol
-# scripts against Anvil forks of Ethereum Sepolia and Base Sepolia, then an
-# independent read-only check (scripts/check-deployment.mjs). Nothing is broadcast to
-# a public chain and no key is used: the deployer is generated per run and
-# funded on the fork. Path-filtered to contract changes; it needs the public
-# testnet RPCs, so it is a separate workflow rather than a job in ci.yml.
+# Stage 0 of docs/deployment-plan.md, run in CI so the rehearsals cannot break
+# unnoticed. Job "rehearse": the real DeployOrg and DeployProtocol scripts against
+# Anvil forks of Ethereum Sepolia and Base Sepolia (scripts/fork-rehearsal.mjs), the
+# smoke test of §5 step 7 on the fork, and the incident playbook
+# (scripts/rehearse-incident.mjs) on an Ethereum Sepolia fork. Job "rehearse-chains":
+# the v1 to v1.1 treasury migration on a Base Sepolia fork (scripts/rehearse-migration.mjs)
+# and the release deploy on a Base mainnet fork with canonical USDC
+# (scripts/rehearse-base.mjs). Nothing is broadcast to a public chain and no key is
+# used: accounts are generated per run and funded on the fork. Path-filtered to
+# contract and rehearsal changes; the workflow needs public RPCs, so it is a separate
+# workflow rather than a job in ci.yml. The RPC defaults are public; repository
+# secrets SEPOLIA_FORK_URL, BASE_SEPOLIA_FORK_URL, MIGRATION_FORK_URL and
+# BASE_FORK_URL override them when set (public RPCs may rate-limit a CI run).
 
 on:
   pull_request:
@@ -14,7 +21,11 @@ on:
       - "contracts/script/**"
       - "contracts/foundry.toml"
       - "scripts/fork-rehearsal.mjs"
+      - "scripts/rehearse-incident.mjs"
+      - "scripts/rehearse-migration.mjs"
+      - "scripts/rehearse-base.mjs"
       - "scripts/check-deployment.mjs"
+      - "scripts/smoke-test.mjs"
       - "scripts/write-deployment-record.mjs"
       - ".github/workflows/fork-rehearsal.yml"
   push:
@@ -24,7 +35,11 @@ on:
       - "contracts/script/**"
       - "contracts/foundry.toml"
       - "scripts/fork-rehearsal.mjs"
+      - "scripts/rehearse-incident.mjs"
+      - "scripts/rehearse-migration.mjs"
+      - "scripts/rehearse-base.mjs"
       - "scripts/check-deployment.mjs"
+      - "scripts/smoke-test.mjs"
       - "scripts/write-deployment-record.mjs"
   workflow_dispatch:
 
@@ -45,12 +60,51 @@ jobs:
       - name: Install pinned contract deps
         working-directory: contracts
         run: bash script/install-libs.sh
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 26
+          cache: pnpm
+      # The smoke test needs viem and @lacrew/core.
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @lacrew/core build
       # Override with repository secrets to use a private RPC; the defaults are public.
       - name: Rehearse
         env:
           SEPOLIA_FORK_URL: ${{ secrets.SEPOLIA_FORK_URL }}
           BASE_SEPOLIA_FORK_URL: ${{ secrets.BASE_SEPOLIA_FORK_URL }}
         run: node scripts/fork-rehearsal.mjs
+      - name: Rehearse the incident playbook
+        env:
+          SEPOLIA_FORK_URL: ${{ secrets.SEPOLIA_FORK_URL }}
+        run: pnpm rehearse:incident
+
+  rehearse-chains:
+    name: Rehearse the migration and the Base mainnet deploy on forks
+    runs-on: ubuntu-latest
+    # Each rehearsal forks a chain, builds both stacks and runs the full checks.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.9.0
+      - name: Install pinned contract deps
+        working-directory: contracts
+        run: bash script/install-libs.sh
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Override with repository secrets to use a private RPC; the defaults are public.
+      - name: Rehearse the v1 to v1.1 migration
+        env:
+          MIGRATION_FORK_URL: ${{ secrets.MIGRATION_FORK_URL }}
+        run: pnpm rehearse:migration
+      - name: Rehearse the Base mainnet deploy
+        env:
+          BASE_FORK_URL: ${{ secrets.BASE_FORK_URL }}
+        run: pnpm rehearse:base

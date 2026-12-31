@@ -399,6 +399,19 @@ holds a funded `Human` seat (or while nobody does). Governance that revokes the
 root's seat revokes its parameter admin and its veto with it. "Root" is a seat
 that can change hands, not a permanent key.
 
+Once a second human is seated, the root alone can no longer call `setTiming`,
+shorten `lowTierDelay`, allow-list a low-tier selector or set `quorumHumanYes`
+(`NotGovernance`). The first three decide how long the other humans have to
+veto, and the human quorum decides how much human yes a High-tier proposal
+needs. Each runs as an executed proposal. With a second human seated, the root
+cannot set `quorumHumanYes` directly. It can still propose a change, and its own
+yes carries it when its weight meets the current quorum, unless another human
+vetoes it or votes it down. To stop the root carrying proposals alone, set the
+quorum above the root's weight. With two humans that means the partner's yes is
+needed for every High-tier proposal other than a rotation, which the incident
+playbook's Known limits cover. A solo human sets them directly, and open
+proposals keep the deadline, `eta` and quorum they were created with.
+
 **Observer seats are not modelled.** A seat with power 0 is a revoked seat —
 `setVotingPower` coerces role `None` at zero weight, and `vote()` reverts
 `NoVotingPower` on any proposal created after the revocation. A human who should watch without voting is an off-chain
@@ -425,7 +438,9 @@ rooted)` moves it in one transaction:
   vote on every proposal created after the rotation. On proposals already open
   it keeps its snapshot weight (§6.3), and the new key cannot vote on them;
   any remaining human, the new root included, can veto them. An `Agent` seat
-  cannot become the root (`RootIsAgentSeat`).
+  on `newRoot`, which the old root can grant on its own, becomes the `Human`
+  seat that moves. With no `Human` seat to move, an agent cannot become the
+  root (`RootIsAgentSeat`).
 - **every contract in `rooted`** — each is called with `rotateRoot(newRoot)`
   and must have this module as its governor. In a deployed org that is the
   `OrgRegistry` (the tree's top node, and with it `EscalationRouter.resolve`'s
@@ -439,7 +454,9 @@ any human is seated, from the root itself), and every path to it is High tier:
 a proposal targeting the module is forced High, and so is any proposal whose
 calldata is `rotateRoot(address)` or `setIssuer(address)` on another contract
 (`RootAuthorityNotHighTier`). The human quorum, the timelock and the veto
-window all apply.
+window all apply. For the module's own `rotateRoot` naming another root, the
+quorum is at most the weight of the `Human` seats other than the root's; a
+single contract's `rotateRoot` or `setIssuer` keeps the configured quorum.
 
 `OrgRegistry.rotateRoot` accepts a fresh address or a `HumanRoot` node directly
 under the root (`InvalidRoot` otherwise). The old root's node is removed, not
@@ -454,13 +471,13 @@ compromised one whose holder does not contest it in the voting window.
 
 `propose` records, per proposal (`proposalSnapshots(id)`):
 
-| Field                   | What it fixes                                                   |
-| ----------------------- | --------------------------------------------------------------- |
-| `seatEpoch`             | the seat state votes are weighed at                             |
-| `quorum`                | the tier's effective quorum (low: all seats, high: human seats) |
-| `totalVotingPower`      | all seat weight at creation                                     |
-| `totalHumanVotingPower` | human seat weight at creation — the unanimity fast-path bar     |
-| `unanimityFastPath`     | whether unanimous human yes skips this proposal's delay         |
+| Field                   | What it fixes                                                                                                                                                        |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `seatEpoch`             | the seat state votes are weighed at                                                                                                                                  |
+| `quorum`                | the tier's effective quorum (low: all seats, high: human seats); capped at the non-root human weight for a `GovernanceModule.rotateRoot` proposal replacing the root |
+| `totalVotingPower`      | all seat weight at creation                                                                                                                                          |
+| `totalHumanVotingPower` | human seat weight at creation — the unanimity fast-path bar                                                                                                          |
+| `unanimityFastPath`     | whether unanimous human yes skips this proposal's delay                                                                                                              |
 
 Every seat change (`setVotingPower`, `admitHuman`, `removeHuman`,
 `rotateRoot`, the constructor's root seat) increments `seatEpoch` and pushes
@@ -488,7 +505,11 @@ Gas stays bounded: `propose` writes one fixed-size snapshot, each seat change
 pushes one checkpoint, and `seatAt` reads the newest checkpoint first and
 otherwise binary-searches that one seat's history. Nothing iterates the
 electorate, which the module does not enumerate. `effectiveQuorumYes` /
-`effectiveQuorumHumanYes` remain as the bars a proposal created now would get.
+`effectiveQuorumHumanYes` remain as the bars a proposal created now would get,
+with one exception: a `GovernanceModule.rotateRoot` proposal naming another root
+is held to at most the weight of the `Human` seats other than the root's. A
+sole-human root, and a proposal calling `rotateRoot` on a single contract, keep
+the full effective quorum.
 
 ## 7. SessionRegistry — bounded, expiring authority
 

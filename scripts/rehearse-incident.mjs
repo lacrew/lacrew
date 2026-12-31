@@ -563,50 +563,89 @@ async function compromisedRoot(chain) {
     `[${org.registry},${org.sessions}]`,
   ];
 
-  step("Known limits: what a root can do if it moves first");
+  step("What a root can do if it moves first");
   let snapshot = await must("evm_snapshot", []);
-  await send(oldRoot, org.gov, "setQuorumHumanYes(uint256)", MAX_UINT);
+  await blocked(
+    "with a second human seated, the root cannot raise the human quorum alone",
+    oldRoot,
+    "NotGovernance(address)",
+    org.gov,
+    "setQuorumHumanYes(uint256)",
+    MAX_UINT,
+  );
+  await govern(org, [partner, oldRoot], org.gov, "setQuorumHumanYes(uint256)", MAX_UINT);
+  await blocked(
+    "and once the humans have raised it, the root cannot lower it alone either",
+    oldRoot,
+    "NotGovernance(address)",
+    org.gov,
+    "setQuorumHumanYes(uint256)",
+    1,
+  );
   const stuck = await propose(org, partner, rotationTo(newRoot));
   await waitOut(org);
-  await blocked(
-    "with the human quorum raised, the partner alone cannot rotate",
-    partner,
-    "QuorumNotMet(uint256)",
-    org.gov,
-    "execute(uint256)",
-    stuck,
+  await execute(org, partner, stuck, "rotateRoot");
+  check(
+    same(read(org.gov, "humanRoot()(address)"), newRoot),
+    "with the human quorum raised by the humans, the partner alone still rotates the root",
   );
   await must("evm_revert", [snapshot]);
 
   snapshot = await must("evm_snapshot", []);
   await send(partner, org.treasury, "pause()");
-  await send(oldRoot, org.gov, "setTiming(uint256,uint256)", 3600, 0);
-  const liquid = uint(org.treasury, "liquidBalance()(uint256)");
+  await blocked(
+    "with a second human seated, the root cannot shorten the timing alone",
+    oldRoot,
+    "NotGovernance(address)",
+    org.gov,
+    "setTiming(uint256,uint256)",
+    3600,
+    0,
+  );
+  await blocked(
+    "nor drop the low-tier delay",
+    oldRoot,
+    "NotGovernance(address)",
+    org.gov,
+    "setLowTierDelay(uint256)",
+    0,
+  );
+  await blocked(
+    "nor allow-list an action for the low tier",
+    oldRoot,
+    "NotGovernance(address)",
+    org.gov,
+    "setLowTierSelector(bytes4,bool)",
+    "0x00000001",
+    true,
+  );
   const drain = await propose(org, oldRoot, [
     org.treasury,
     "withdraw(address,uint256)",
     attacker,
-    liquid,
+    uint(org.treasury, "liquidBalance()(uint256)"),
   ]);
   await warp(3601);
-  await execute(org, oldRoot, drain, "withdraw");
-  check(
-    balance(org, attacker) === liquid,
-    "with the timing shortened, a paused treasury is drained after one hour without a veto",
+  await blocked(
+    "so an hour later the withdrawal is still inside the veto window",
+    oldRoot,
+    "TimelockNotElapsed(uint256,uint256)",
+    org.gov,
+    "execute(uint256)",
+    drain,
   );
+  await send(partner, org.gov, "veto(uint256)", drain);
+  check(proposalState(org, drain) === VETOED, "and the partner vetoes it");
   await must("evm_revert", [snapshot]);
 
   snapshot = await must("evm_snapshot", []);
   const toFresh = await propose(org, partner, rotationTo(fresh));
   await send(oldRoot, org.gov, "setVotingPower(address,uint256,uint8)", fresh, 1, AGENT_SEAT);
   await waitOut(org);
-  await blocked(
-    "the old root blocks a rotation to an unseated address by giving it an agent seat",
-    partner,
-    "ActionFailed(address)",
-    org.gov,
-    "execute(uint256)",
-    toFresh,
+  await execute(org, partner, toFresh, "rotateRoot");
+  check(
+    same(read(org.gov, "humanRoot()(address)"), fresh),
+    "an agent seat the old root gave the new one does not block the rotation",
   );
   await must("evm_revert", [snapshot]);
 
@@ -618,8 +657,7 @@ async function compromisedRoot(chain) {
   await waitOut(org);
   await send(partner, org.gov, "execute(uint256)", tied);
   check(
-    proposalState(org, tied) === DEFEATED &&
-      same(read(org.gov, "humanRoot()(address)"), oldRoot),
+    proposalState(org, tied) === DEFEATED && same(read(org.gov, "humanRoot()(address)"), oldRoot),
     "at equal weight the old root's no vote defeats the rotation, without a revert",
   );
   await must("evm_revert", [snapshot]);

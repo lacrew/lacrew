@@ -446,6 +446,16 @@ export const governanceScenarios: Scenario[] = [
     b.reverts("NotHumanSeat", "human2", "@gov", "veto", [BigInt(later)]);
   }),
 
+  governed("with two humans the root alone cannot move the human quorum either way", (b) => {
+    b.pass({ to: "@gov", fn: "admitHuman", args: ["human2", 2n] }, HIGH);
+    // Raising it stalls the org, lowering it lets the root's own yes carry a High-tier proposal.
+    b.reverts("NotGovernance", "root", "@gov", "setQuorumHumanYes", [2n]);
+    b.reverts("NotGovernance", "root", "@gov", "setQuorumHumanYes", [1n]);
+    b.pass({ to: "@gov", fn: "setQuorumHumanYes", args: [2n] }, HIGH, ["root", "human2"]);
+    b.reverts("NotGovernance", "root", "@gov", "setQuorumHumanYes", [1n]);
+    b.pass({ to: "@gov", fn: "setQuorumHumanYes", args: [1n] }, HIGH, ["root", "human2"]);
+  }),
+
   governed("handing a contract's governor on takes a high-tier proposal", (b) => {
     b.pass({ to: "@registry", fn: "setPendingGovernor", args: ["root"] }, HIGH);
     // Naming a successor moves nothing: the module still governs the tree, and the

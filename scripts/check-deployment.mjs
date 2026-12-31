@@ -105,8 +105,8 @@ function comparable(hex, immutables) {
   return metadata > code.length ? code : code.subarray(0, code.length - metadata);
 }
 
-function artifact(name) {
-  const file = join(contracts, "out", `${name}.sol`, `${name}.json`);
+function artifact(name, out) {
+  const file = join(out, `${name}.sol`, `${name}.json`);
   if (!existsSync(file)) throw new Error(`missing ${file}; run \`forge build\` in contracts/`);
   const { deployedBytecode } = JSON.parse(readFileSync(file, "utf8"));
   const immutables = Object.values(deployedBytecode.immutableReferences ?? {}).flat();
@@ -115,9 +115,16 @@ function artifact(name) {
 
 /**
  * Run every assertion against `record` on the chain behind `rpcUrl`, printing one
- * line each. Returns the descriptions of the ones that failed.
+ * line each. Bytecode is compared with the artifacts in `out` (default contracts/out).
+ * Returns the descriptions of the ones that failed.
  */
-export function checkDeployment({ record, chainId, rpcUrl, expected = {} }) {
+export function checkDeployment({
+  record,
+  chainId,
+  rpcUrl,
+  expected = {},
+  out = join(contracts, "out"),
+}) {
   const { read, refuses } = client(rpcUrl);
   const mainnet = chainId === MAINNET;
   const failures = [];
@@ -178,18 +185,31 @@ export function checkDeployment({ record, chainId, rpcUrl, expected = {} }) {
     MarketplacePayments: marketplace,
   } = at;
 
-  // Bytecode: every published address and every contract the deploy created.
+  // Roots. On mainnet the root is rotated off the deployer, so the chain names it.
+  let root = deployRoot;
+  if (mainnet)
+    check("OrgRegistry names a root", () => (root = call(registry, "root()(address)")) !== ZERO);
+
+  // The root's policy stack is read from the current root. On mainnet the hand-over clears the
+  // old root's stack (runbook §8, step 5), and the check asserts that it is zero.
   let rootStack;
-  check("the deploy-time root has its own policy stack", () => {
-    rootStack = call(router, "policyOf(address)(address)", deployRoot);
+  check("the root has its own policy stack", () => {
+    rootStack = call(router, "policyOf(address)(address)", root);
     return rootStack !== ZERO && rootStack !== stack;
   });
+  if (mainnet)
+    check("the old root's policy stack is cleared", () => {
+      if (root === deployRoot) return false;
+      return call(router, "policyOf(address)(address)", deployRoot) === ZERO;
+    });
+
+  // Bytecode: every published address and every contract the deploy created.
   const deployed = new Map(Object.entries(at).map(([name, address]) => [address, name]));
   for (const t of transactions) deployed.set(lc(t.address), t.contract);
   if (rootStack && rootStack !== ZERO) deployed.set(rootStack, "PolicyStack");
   for (const [address, name] of deployed) {
     check(`${name} ${address} runs the bytecode in out/`, () => {
-      const { object, immutables } = artifact(name);
+      const { object, immutables } = artifact(name, out);
       const onchain = read(["code", address]);
       return (
         onchain.length > 2 && comparable(onchain, immutables).equals(comparable(object, immutables))
@@ -197,10 +217,6 @@ export function checkDeployment({ record, chainId, rpcUrl, expected = {} }) {
     });
   }
 
-  // Roots. On mainnet the root is rotated off the deployer, so the chain names it.
-  let root = deployRoot;
-  if (mainnet)
-    check("OrgRegistry names a root", () => (root = call(registry, "root()(address)")) !== ZERO);
   for (const [what, to, sig] of [
     ["OrgRegistry.root", registry, "root()(address)"],
     ["GovernanceModule.humanRoot", gov, "humanRoot()(address)"],

@@ -127,7 +127,9 @@ default, the `MarketplacePayments` governor and fee recipient). On Base mainnet 
 the asset must be canonical USDC, no mock may have been created, and the deployer must hold no role
 at all, so the check passes there only after the root has been rotated to its Safe.
 
-The rehearsal runs the same check on both forks.
+The fork rehearsals run the same check: `pnpm rehearse:fork` on both testnet forks, and
+`pnpm rehearse:base` on the Base mainnet fork, where it runs before the old root's policy stack is
+cleared and again after the hand-over is complete (plan §6, stage 0).
 
 To repeat it later from a terminal, first save the addresses file **outside the checkout**. The
 commit named in that file is the deployed source, and the file is committed only afterwards, so at
@@ -158,10 +160,47 @@ The PR holds addresses only. Review that `contracts/deployments/<chainId>.json` 
 equal to your deployer address, then merge. A PR opened by Actions does not start CI on its own;
 if you want the checks, close it and reopen it once.
 
-Not covered by this workflow, still open in plan §5: the smoke test of the full flow (step 7) and
-the `lacrew.xyz/protocol` page.
+Then run the smoke test (step 5). Not covered here, still open in plan §5: the
+`lacrew.xyz/protocol` page.
 
-## 5. If a run fails
+## 5. Smoke-test the deployment
+
+The **Smoke test a deployment** workflow (`.github/workflows/smoke-test.yml`) runs plan §5 step 7
+against the addresses you just merged. Under the root it adds a manager and a worker, streams the
+worker an allowance, spends under its cap (ALLOW), spends over it (ESCALATE), approves as the
+manager, raises the cap by proposal, vote and execution, issues and revokes a session key, then
+removes the two agents again.
+
+It sends real testnet transactions from the deployer, so the PR of step 4 must be merged,
+`DEPLOYER_PRIVATE_KEY` must still be the key that deployed (it is the org's human root), and the
+account needs ETH left (step 1.2). The two throwaway agent keys it funds return what they do not
+spend. The asset is `MockUSDC`, which the script mints into the treasury itself.
+
+1. Repository → **Actions** tab → **Smoke test a deployment** in the left list.
+2. **Run workflow** → pick **network** → leave **run_id** empty → green **Run workflow** button.
+3. Open the run. Its summary lists each part of the flow and ends with **Passed.**; the log of the
+   **Smoke test** step has every transaction hash.
+
+### If it says "Not finished"
+
+The run fails with the warning **Not finished: … Run again with run id X after \<time\>**. Nothing
+is broken: the chain is making it wait. After that time, either **Run workflow** again with the same
+network and `X` in **run_id**, or open the old run → **Re-run all jobs**. It does only what is still
+missing.
+
+On a freshly deployed org, where the root is the only human seat, the first run completes in one
+go. It has to wait in these cases:
+
+| It waits for                   | When                                                                    | How long                                                                               |
+| ------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| The next `EpochStreamer` epoch | more smoke runs than days since the deploy (one epoch opens per day)    | up to 1 day                                                                            |
+| A proposal's delay or timelock | another human seat is seated, so the root's vote alone is not unanimous | 1 day to add the agents, 4 days for the rest, at three points in a run (about 2 weeks) |
+| Other seats' votes             | the quorum was raised above the root's voting power                     | until they vote on the proposals the run made                                          |
+
+A proposal that passed lapses 14 days after its delay ends, so do not leave an unfinished run
+longer than that.
+
+## 6. If a run fails
 
 - **Secret not set**: the error names it. Add it (step 1.4) and re-run.
 - **Deployer has no ETH**: fund it (step 1.2) and re-run.
@@ -181,9 +220,84 @@ the `lacrew.xyz/protocol` page.
   stack exists on chain but no branch was pushed. Download the broadcast artifact for the addresses
   and ask for the record to be written from it.
 
-## 6. After a deploy: retire the key
+## 7. After a deploy: retire the key
 
-Testnet keys are cheap but still keys. When you are done with a release, delete
+Testnet keys are cheap but still keys. When you are done with a release, smoke test included, delete
 `DEPLOYER_PRIVATE_KEY` (**Settings** → **Secrets and variables** → **Actions** → trash icon) and
 create a fresh one for the next. The deployer is the human root of the reference org it deployed,
-so rotate the root to a Safe with the High-tier `rotateRoot` proposal if the org is to outlive the key.
+so if the org is to outlive the key, hand the root over (section 8) **before** you delete it.
+
+## 8. Hand the root to a Safe
+
+Needed on Base mainnet, where the deployer must end with no role (plan §4), and for a testnet org
+that is to outlive the deploy key. `rotateRoot` moves the root, its voting seat, the
+`OrgRegistry` and `SessionRegistry` roots, and a session issuer that was never set separately. It
+does **not** move two things, which steps 3 to 5 do:
+
+- `EpochStreamer.operator`, which stays on the old root and can still set grants
+- the root's policy stack, which `EscalationRouter` binds to the old address
+
+On a testnet, finish the smoke test (section 5) first: it needs the deployer to be the root. The
+steps below assume the deployer is the only human seat, as after a fresh deploy, so each proposal
+executes at once. With other human seats, each one waits for the votes or the timelock.
+
+Below, `OLD` is the deployer, `NEW` the Safe, and the contract addresses are those in
+`contracts/deployments/<chainId>.json`. A proposal takes the call as hex `data`; `cast calldata`
+(Foundry) builds it locally and sends nothing. Send `OLD`'s transactions from its wallet and
+`NEW`'s from the Safe (**Transaction Builder**); the explorer's **Contract** → **Write contract**
+tab lists each function.
+
+1. Read `EscalationRouter.policyOf(OLD)` (**Read contract** tab) and note it as `ROOT_STACK`.
+2. **Rotate**, from `OLD`. Read `GovernanceModule.nextProposalId` for `ID`, then on
+   `GovernanceModule` call `propose(1, <GovernanceModule>, data)` (`1` is High tier),
+   `vote(ID, true)` and `execute(ID)`, with `data` from:
+
+   ```sh
+   cast calldata "rotateRoot(address,address[])" NEW "[<OrgRegistry>,<SessionRegistry>]"
+   ```
+
+3. **Payroll**, from `OLD`: call `EpochStreamer.setOperator(NEW)`.
+4. **Bind the stack**, from `NEW`: propose, vote and execute as in step 2, with
+   `propose(1, <EscalationRouter>, data)` and `data` from the command below. Until it executes,
+   `NEW` is judged by the router's default stack.
+
+   ```sh
+   cast calldata "setNodePolicy(address,address)" NEW ROOT_STACK
+   ```
+
+5. **Clear the old root**, from `NEW`, the same way:
+
+   ```sh
+   cast calldata "setNodePolicy(address,address)" OLD 0x0000000000000000000000000000000000000000
+   ```
+
+6. Read back: `OrgRegistry.root`, `GovernanceModule.humanRoot`, `SessionRegistry.humanRoot`,
+   `SessionRegistry.issuer` and `EpochStreamer.operator` are `NEW`,
+   `EscalationRouter.policyOf(NEW)` is `ROOT_STACK`, and `policyOf(OLD)` is zero.
+
+**The deployment check (section 3) and a hand-over:** on Base mainnet, run it after step 6. It reads
+the root's policy stack from the current root, and asserts that the old root's stack is zero. On a
+testnet it expects the root to be the deployer, so it fails on the root lines after step 2.
+
+### Hand-over traps the rehearsals found
+
+Found by `pnpm rehearse:base` (#702) and by the incident rehearsal and its review (#694, #697,
+#699, #706). None is re-verified against a live chain.
+
+- **Set timing before a second human is seated.** Once a second human is seated, `setTiming` (in
+  either direction), a shorter `lowTierDelay` and allowing a low-tier selector need a proposal
+  (#699). The §8 hand-over does not change this: `rotateRoot` moves the single human seat to the
+  Safe, so the seat count stays at one and the new root can still call `setTiming` directly. Only
+  seating a second human brings the proposal requirement.
+- **A rotation's quorum is capped, and the root can still veto it.** A `rotateRoot` proposal's
+  human quorum is capped at the weight of the non-root humans (#697). Until another human has voted
+  yes, the outgoing root can veto the rotation. Proposing is not voting, so send the proposal and
+  that yes together (a multisig batch or a private mempool). With three or more humans and a raised
+  quorum, the rotation needs every non-root human to vote yes, so one unreachable human stalls it.
+- **`setQuorumHumanYes` takes a proposal once a second human is seated.** A solo root can set it
+  directly (#706). A raised quorum applies to every other High-tier proposal until it is reset, and
+  with two or more humans the reset takes a proposal, not the new root alone.
+- **Old root's sessions stay valid.** `rotateRoot` does not revoke the sessions the old root
+  issued, and the session issuer it named survives. Revoke them as the
+  [incident playbook's Compromised root section](./incident-playbook.md#compromised-root)
+  describes, and check `SessionRegistry.issuer` in step 6.

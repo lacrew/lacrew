@@ -24,6 +24,10 @@ jobs:
         run: forge build
       - name: Test
         run: forge test
+      # The deployment watch, against a local Anvil: every event it reports is triggered.
+      - name: Watch deployment (Anvil)
+        working-directory: .
+        run: node --test scripts/watch-deployment.test.mjs
       # Gas regression guard — regenerate with `forge snapshot` when intended.
       - name: Gas snapshot check
         run: forge snapshot --check --tolerance 1 --no-match-test "invariant_|Fuzz|fuzz"
@@ -65,6 +69,30 @@ jobs:
       # touched and buries their diff.
       - run: pnpm format:check
       - run: pnpm test
+
+  # QUICKSTART.md walked on a fresh checkout, on the oldest Node it states and
+  # the pinned pnpm, with no secrets: the first ten minutes of a new user.
+  quickstart:
+    name: Quickstart
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.12.0
+          # No pnpm cache: a new user has none either.
+          package-manager-cache: false
+      # The way the quickstart's prerequisites say to get pnpm.
+      - name: Install the pinned pnpm
+        run: npm install -g "$(node -p 'require("./package.json").packageManager')"
+      # Run with node, not `pnpm quickstart:check`: `pnpm local` must be what
+      # installs the dependencies.
+      - run: node scripts/quickstart-check.mjs
 
   # The sandbox simulator held to the contracts it simulates.
   #
@@ -178,3 +206,14 @@ jobs:
           src/crewBindings.test.ts src/auditStore.test.ts src/runtimeStore.test.ts
           src/gasStore.test.ts src/sandboxLedger.test.ts src/orgScope.test.ts
           src/multiOrg.test.ts
+      # The pay schedule restart tests skip without DATABASE_SCHEMA as well, and
+      # they rewrite the epoch schedule and its clear mark, so they get a schema
+      # of their own. DATABASE_SCHEMA stays off the job above: those store tests
+      # use the default schema. The migrate step creates this schema first.
+      - name: Pay schedule restart tests (own schema)
+        env:
+          DATABASE_SCHEMA: pay_schedule_ci
+        run: >-
+          pnpm --filter @lacrew/db db:migrate &&
+          pnpm --filter @lacrew/orchestrator exec node --import tsx --test
+          src/queue/pg-boss.test.ts

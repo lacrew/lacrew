@@ -207,10 +207,108 @@ export const rootRotationScenarios: Scenario[] = [
     },
   ),
 
+  governed("a raised human quorum cannot keep the outgoing root in place", (b) => {
+    b.pass({ to: "@registry", fn: "addNode", args: ["human2", KIND.human, "root"] }, HIGH);
+    b.pass({ to: "@gov", fn: "admitHuman", args: ["human2", 2n] }, HIGH);
+    b.pass({ to: "@gov", fn: "setQuorumHumanYes", args: [100n] }, HIGH, ["root", "human2"]);
+
+    // Any other High-tier proposal asks for every human; the rotation only for the others.
+    const other = b.propose("human2", HIGH, { to: "@gov", fn: "setQuorumHumanYes", args: [1n] });
+    const rotation = b.propose("human2", HIGH, ROTATION);
+    // One contract's `rotateRoot` leaves the root's seat in place: no cap.
+    const partial = b.propose("human2", HIGH, {
+      to: "@registry",
+      fn: "rotateRoot",
+      args: ["stranger"],
+    });
+    b.vote("human2", other);
+    b.vote("human2", rotation);
+    b.vote("human2", partial);
+    b.warp(5 * 86_400);
+    b.reverts("QuorumNotMet", "human2", "@gov", "execute", [BigInt(other)]);
+    b.reverts("QuorumNotMet", "human2", "@gov", "execute", [BigInt(partial)]);
+    b.execute("human2", rotation);
+    b.expect({ seats: { stranger: { power: 2n, role: "human" } } });
+  }),
+
+  governed("with a second human seated the root cannot cut their veto window", (b) => {
+    b.pass({ to: "@registry", fn: "addNode", args: ["human2", KIND.human, "root"] }, HIGH);
+    b.pass({ to: "@gov", fn: "admitHuman", args: ["human2", 2n] }, HIGH);
+    b.reverts("NotGovernance", "root", "@gov", "setTiming", [3600n, 0n]);
+    b.reverts("NotGovernance", "root", "@gov", "setLowTierDelay", [0n]);
+    b.reverts("NotGovernance", "root", "@gov", "setLowTierSelector", ["0xdeadbeef", true]);
+    // Tightening the low tier stays with the root.
+    b.call("root", "@gov", "setLowTierSelector", ["0xdeadbeef", false]);
+    b.call("root", "@gov", "setLowTierDelay", [172_800n]);
+    b.pass({ to: "@gov", fn: "setTiming", args: [3600n, 0n] }, HIGH, ["root", "human2"]);
+  }),
+
+  governed("an agent seat cannot keep the root from being rotated onto its holder", (b) => {
+    b.pass({ to: "@registry", fn: "addNode", args: ["human2", KIND.human, "root"] }, HIGH);
+    b.pass({ to: "@gov", fn: "admitHuman", args: ["human2", 2n] }, HIGH);
+    const rotation = b.propose("human2", HIGH, ROTATION);
+    b.vote("human2", rotation);
+    b.call("root", "@gov", "setVotingPower", ["stranger", 7n, SEAT.agent]);
+    b.warp(5 * 86_400);
+    b.execute("human2", rotation);
+    b.expect({ seats: { stranger: { power: 2n, role: "human" } } });
+  }),
+
   governed("a sole human root keeps its veto on its own rotation", (b) => {
     const id = b.propose("root", HIGH, ROTATION);
     b.vote("root", id);
     b.veto("root", id, { events: ["ProposalVetoed"] });
     b.expect({ proposals: { [id]: { state: "vetoed" } } });
   }),
+
+  // The old root holds 2^255. Adding the new seat while the old one still counts would
+  // push the total past 2^256 - 1 and revert; freeing the old seat first keeps it at 2^255 + 1.
+  governed(
+    "with a second human seated, the old root's seat is freed before the new one is added",
+    (b) => {
+      b.pass({ to: "@gov", fn: "admitHuman", args: ["human2", 1n] }, HIGH);
+      const rotation = b.propose("human2", HIGH, {
+        to: "@gov",
+        fn: "rotateRoot",
+        args: ["stranger", []],
+      });
+      b.vote("root", rotation);
+      b.vote("human2", rotation);
+      b.execute("human2", rotation);
+      b.expect({
+        seats: {
+          root: { power: 0n, role: "none" },
+          human2: { power: 1n, role: "human" },
+          stranger: { power: 2n ** 255n, role: "human" },
+        },
+        governance: { humanSeatCount: 2n },
+      });
+    },
+    { rootPower: 2n ** 255n },
+  ),
+
+  // The sole human's seat can only go once its successor's exists: removing it first
+  // would leave no human seated and revert with LastHumanSeat.
+  governed(
+    "a sole human root hands its seat to its successor",
+    (b) => {
+      const rotation = b.propose("root", HIGH, {
+        to: "@gov",
+        fn: "rotateRoot",
+        args: ["human2", []],
+      });
+      b.vote("root", rotation);
+      b.execute("root", rotation);
+      b.expect({
+        seats: {
+          root: { power: 0n, role: "none" },
+          human2: { power: 2n, role: "human" },
+        },
+        governance: { humanSeatCount: 1n },
+      });
+      b.reverts("NotHumanRoot", "root", "@gov", "setQuorumYes", [3n]);
+      b.call("human2", "@gov", "setQuorumYes", [2n]);
+    },
+    { rootPower: 2n },
+  ),
 ];

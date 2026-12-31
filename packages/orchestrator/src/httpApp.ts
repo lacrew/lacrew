@@ -4152,6 +4152,21 @@ export function createOrchestratorApp(options: OrchestratorAppOptions): Hono {
         mode: runtime.mode,
       });
     }
+    // A single-org orchestrator has no default to fall back to: `cron: null`
+    // stops the epoch job, so a cleared cadence fires nothing.
+    if (body.cron === null) {
+      try {
+        await queue.unscheduleEpoch();
+      } catch (err) {
+        return jsonBig(c, { error: err instanceof Error ? err.message : "unschedule_failed" }, 400);
+      }
+      return jsonBig(c, {
+        schedule: null,
+        cadence: await epochStatus(),
+        queue: queue.status().provider,
+        mode: runtime.mode,
+      });
+    }
     if (!isValidCron(cron)) {
       return jsonBig(
         c,

@@ -4,7 +4,7 @@ LaCrew's product promise is bounded autonomy: a compromised agent or orchestrato
 
 ## Reporting
 
-Please report vulnerabilities privately. Prefer GitHub Security Advisories on this repository once enabled.
+Please report vulnerabilities privately, by email to **security@lacrew.xyz**. GitHub private vulnerability reporting is not enabled on this repository.
 
 Do **not** open a public issue for active fund-risk bugs.
 
@@ -16,10 +16,10 @@ Do **not** open a public issue for active fund-risk bugs.
 
 ## Out of scope (for now)
 
-- Mocked / Phase 0 scaffolding clearly marked `Mocked` or `TODO`
+- Stubs clearly marked `Mocked` or `TODO`
 - Third-party wallet providers behind adapters
 - Social engineering of root key holders
 
 ## Notes
 
-Root key compromise is out of protocol scope by design. Prefer passkeys / hardware / multi-human roots.
+A compromised root is bounded only by the other human seats, and not at all in a one-human org (see [SECURITY.md](../SECURITY.md#two-humans-what-a-compromise-of-one-actually-costs)). Prefer passkeys / hardware / multi-human roots.

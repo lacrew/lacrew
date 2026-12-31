@@ -91,10 +91,11 @@ export interface GovernanceConfig {
   /** Configured human-seat yes-weight for high tier. */
   quorumHumanYes: string;
   /**
-   * The address that may call `setQuorum*` / `setTiming` and administer *agent*
-   * seats directly, without a proposal — and only while it still holds a funded
-   * human seat of its own (or while the org has seated no human at all, the
-   * bootstrap of a module deployed with zero root weight).
+   * The address that may call `setQuorumYes` and administer *agent* seats
+   * directly, without a proposal. It may also call `setQuorumHumanYes` and
+   * `setTiming` directly while no second human is seated. This holds only while
+   * it still holds a funded human seat of its own (or while the org has seated
+   * no human at all, the bootstrap of a module deployed with zero root weight).
    *
    * Human seats are not in its gift: creating, re-weighting or revoking one runs
    * through `admitHuman` / `removeHuman`, which accept the module itself as

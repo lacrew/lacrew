@@ -4,7 +4,7 @@ LaCrew’s product promise is **bounded blast radius**: agents can spend only wh
 
 ## Status (honest)
 
-This repository is **pre-audit** Phase 0/1 scaffolding. Treat all deployments as test-only until a professional audit is published (see PRD F1.2).
+The contracts have had an **internal** audit (November 2026), not an external one. No external audit has been published yet, so treat all deployments as test-only until one is (see PRD F1.2).
 
 The findings of the internal audit, with their fix PRs and status, are in [docs/security/audit-2026-11.md](./docs/security/audit-2026-11.md). It is not a third-party audit.
 
@@ -94,19 +94,19 @@ cloud runs.
 An org with human seats A (the root) and B is the shape agency partners and
 clubs ask for. What a stolen A key buys, spelled out:
 
-| A (root) alone can                                               | A alone cannot                                                                                      |
-| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Retune quorums and timing; seat and re-weight **agent** seats    | Admit a human, re-weight one, or fire B — seat admin over humans executes only as a passed proposal |
-| Vote its own weight; veto anything                               | Vote B's weight, or stop B vetoing back                                                             |
-| Propose anything, including firing B                             | Land it: B vetoes, and B's veto needs no quorum and no delay                                        |
-| Sign as session issuer and move the org wallet in v1 (see below) | Reach the treasury through governance without B's silence                                           |
+| A (root) alone can                                                                                                    | A alone cannot                                                                                                                                                                                                    |
+| --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Retune the low-tier quorum; seat and re-weight **agent** seats; lengthen `lowTierDelay` or remove a low-tier selector | Admit a human, re-weight one, or fire B — seat admin over humans executes only as a passed proposal, as do `setTiming`, shortening `lowTierDelay`, allow-listing a low-tier selector and setting `quorumHumanYes` |
+| Vote its own weight; veto anything                                                                                    | Vote B's weight, or stop B vetoing back                                                                                                                                                                           |
+| Propose anything, including firing B                                                                                  | Land it: B vetoes, and B's veto needs no quorum and no delay                                                                                                                                                      |
+| Sign as session issuer and move the org wallet in v1 (see below)                                                      | Reach the treasury through governance without B's silence                                                                                                                                                         |
 
 So the multi-human guarantee this repo actually ships is **constitutional, not
 custodial**: a compromised A cannot rewrite who governs the org, because B
 remains seated and can veto. The last human seat cannot be removed at all, by
 anyone, so an org can never be left with agents as its only electorate.
 
-Two exposures are real and deliberately not papered over:
+Three exposures are real and deliberately not papered over:
 
 1. **The wallet is still single-holder.** The session-issuer path and the org's
    Safe key off one root address in v1. A compromised A can therefore still move
@@ -115,11 +115,17 @@ Two exposures are real and deliberately not papered over:
    a 2-of-2 Safe at the wallet layer today. Multi-holder root custody
    (`SPEC.md §6.1`) is a design target, not a current guarantee.
 2. **A veto is a stop, not a recovery.** B can block every proposal A makes and
-   cannot, alone, evict A: removing A's seat is itself a proposal, and A can
-   veto it. Two compromised-but-opposed humans deadlock the constitution rather
-   than one winning it. That is the intended failure mode — a frozen org is
+   cannot, alone, remove A's seat with `removeHuman`: that is itself a proposal,
+   and A can veto it. Rotating the root away from A is the exception (below). Two
+   compromised-but-opposed humans deadlock the constitution rather than one
+   winning it. That is the intended failure mode — a frozen org is
    recoverable by agreement; a captured one is not — but it means "add a second
    human" is protection against a rogue partner, not a key-recovery mechanism.
+3. **Settings made while solo carry over.** A solo root can set a zero
+   `lowTierDelay` (no time to veto a low-tier hire) and a 1-hour voting period
+   with no timelock. Both stay when a second human is seated. Restore them
+   before the `admitHuman` proposal runs. Afterwards, any change to the voting
+   period or timelock needs a proposal, and so does shortening `lowTierDelay`.
 
 Revoking the root's seat also revokes its parameter admin and its veto, so
 governance can demote a root to an ordinary former member — but only while
@@ -133,9 +139,13 @@ The root address is replaceable onchain (`SPEC.md §6.2`). One High-tier
 admin and of the governance seat together, and with it the fallback resolve
 authority `EscalationRouter` reads from the tree. A **lost** root key is
 therefore recoverable by the other humans (or, for a solo org, by the root
-rotating to a new key while it still holds the old one). A **compromised** one
-is recoverable only if its holder does not veto the rotation: the veto above
-still applies, by design.
+rotating to a new key while it still holds the old one), as long as the
+remaining humans can meet the high-tier quorum without it. A **compromised** root
+loses its veto on its own rotation once another Human seat has voted yes
+(`OutgoingRootVetoIgnored`); a solo root keeps it. That does not guarantee
+recovery: the proposal still needs quorum and more human yes-weight than
+no-weight. Later rehearsals found further root-rotation limits, with fixes
+planned before any mainnet deployment.
 
 Independently of rotation, governance can revoke any session and replace the
 session issuer (`SessionRegistry.setIssuer`, High tier) without the root's
@@ -144,7 +154,7 @@ for the root.
 
 ## Reporting a vulnerability
 
-Please email **security@lacrew.xyz** (or open a private GitHub security advisory on this repo) with:
+Please email **security@lacrew.xyz** with:
 
 1. Affected contracts/packages and commit SHA
 2. Impact description (funds at risk, privilege escalation, DoS)

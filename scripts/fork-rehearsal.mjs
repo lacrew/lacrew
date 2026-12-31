@@ -11,6 +11,8 @@
  * chain), runs the real DeployOrg and DeployProtocol scripts with --broadcast,
  * writes the deployment record to a temporary file and checks it against the fork with
  * scripts/check-deployment.mjs, independently of the scripts' own post-conditions.
+ * If that check passes, it runs the smoke test of docs/deployment-plan.md §5 step 7
+ * (scripts/smoke-test.mjs) against the fork, on the same record file.
  *
  * Env: SEPOLIA_FORK_URL, BASE_SEPOLIA_FORK_URL (public RPCs by default),
  *      REHEARSAL_PORT (first Anvil port, default 8645).
@@ -93,6 +95,30 @@ function deploy(script, env, key) {
   return run.transactions.find((tx) => tx.contractName === "MockUSDC")?.contractAddress;
 }
 
+/** Plan §5 step 7 against the stack just deployed, through the publish step's record file. */
+function smoke(chain, key) {
+  const dir = mkdtempSync(join(tmpdir(), "lacrew-rehearsal-"));
+  const record = join(dir, `${chain.id}.json`);
+  const node = (script, args, env) => {
+    const r = spawnSync(process.execPath, [join(scripts, script), ...args], {
+      env: { ...process.env, ...env },
+      stdio: "inherit",
+    });
+    if (r.status !== 0) throw new Error(`${script} failed (exit ${r.status})`);
+  };
+  try {
+    node("write-deployment-record.mjs", [String(chain.id), "--out", record]);
+    node("smoke-test.mjs", [String(chain.id), "--record", record, "--run", "rehearsal"], {
+      DEPLOYER_PRIVATE_KEY: key,
+      SMOKE_RPC_URL: rpc,
+      // The rehearsal's own log is the record; the smoke test adds nothing to a summary.
+      GITHUB_STEP_SUMMARY: "",
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** The read-only check of §5 step 5, on the publish step's record file. */
 function verify(chain, expected) {
   const dir = mkdtempSync(join(tmpdir(), "lacrew-rehearsal-"));
@@ -167,6 +193,14 @@ async function rehearse(chain) {
         feeRecipient: feeRecipient.address,
       }).map((f) => `${chain.name}: ${f}`),
     );
+
+    // The smoke test drives a live org, so it runs only on a stack that passed the check.
+    if (failures.length === 0) {
+      console.log(`\n${chain.name} fork: smoke test`);
+      smoke(chain, deployer.private_key);
+    } else {
+      console.log(`\n${chain.name} fork: smoke test skipped, the post-deploy check failed`);
+    }
   } finally {
     anvil.kill();
   }

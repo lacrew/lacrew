@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   InvalidEpochCronError,
+  bootEpochCron,
   createEpochCadence,
   processEpochStatus,
   type EpochScheduleRow,
@@ -274,5 +275,33 @@ describe("processEpochStatus", () => {
       assert.equal(status.nextAt, null);
       assert.equal(status.secondsUntilNext, null);
     }
+  });
+});
+
+describe("bootEpochCron", () => {
+  it("never re-arms the default after a clear, even with an env cron and a persisted one", () => {
+    assert.equal(
+      bootEpochCron({ cleared: true, persisted: "0 0 * * 0", envDefault: "*/5 * * * *" }),
+      null,
+    );
+    assert.equal(bootEpochCron({ cleared: true, persisted: null, envDefault: undefined }), null);
+  });
+
+  it("honors a schedule the durable queue kept over the environment", () => {
+    assert.equal(
+      bootEpochCron({ cleared: false, persisted: "0 0 * * 0", envDefault: "*/5 * * * *" }),
+      "0 0 * * 0",
+    );
+  });
+
+  it("uses the environment, then the operator default, when nothing was set or cleared", () => {
+    assert.equal(
+      bootEpochCron({ cleared: false, persisted: null, envDefault: "0 6 * * *" }),
+      "0 6 * * *",
+    );
+    assert.equal(
+      bootEpochCron({ cleared: false, persisted: null, envDefault: undefined }),
+      "0 * * * *",
+    );
   });
 });
