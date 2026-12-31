@@ -24,6 +24,10 @@ jobs:
         run: forge build
       - name: Test
         run: forge test
+      # The deployment watch, against a local Anvil: every event it reports is triggered.
+      - name: Watch deployment (Anvil)
+        working-directory: .
+        run: node --test scripts/watch-deployment.test.mjs
       # Gas regression guard — regenerate with `forge snapshot` when intended.
       - name: Gas snapshot check
         run: forge snapshot --check --tolerance 1 --no-match-test "invariant_|Fuzz|fuzz"
