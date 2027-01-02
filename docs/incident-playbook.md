@@ -138,8 +138,9 @@ created with.
      selectors), `SessionRegistry.maxIssuerTtl` and `SessionRegistry.escalationRouter`.
 4. Recover the funds with steps 2 to 5 above.
 
-**Known limits:** until it loses its seat, the root keeps its direct admin over governance
-parameters and agent seats. A multisig root is the defence against these:
+**Known limits:** until it loses its seat, the root keeps direct admin over the low-tier quorum,
+agent seats, `unanimityFastPath`, lengthening `lowTierDelay` and removing a low-tier selector, even
+with a second human seated. A multisig root is the defence against these:
 
 - With two or more humans seated, `quorumHumanYes` moves only by proposal. The root can still
   propose a change, and its own yes carries it when its weight meets the quorum, unless a human
